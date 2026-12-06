@@ -1,0 +1,45 @@
+:root {
+  --bg: #0b0914;
+  --bg-alt: #0f0c1e;
+  --fg: #e2d8ff;
+  --border: #1a1228;
+  --accent: #cc55ff;
+}
+html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg); }
+body {
+  display: flex;
+  flex-direction: column;
+  font-family: "JetBrains Mono", "Fira Code", ui-monospace, monospace;
+  font-size: 14px;
+}
+#titlebar { padding: 2px 8px; background: var(--bg-alt); border-bottom: 1px solid var(--border); }
+#editor { flex: 1; min-height: 0; }
+#statusbar {
+  display: flex; justify-content: space-between; gap: 12px;
+  padding: 1px 8px; background: var(--bg-alt); border-top: 1px solid var(--border);
+  font-size: 12px;
+}
+#error { color: #ff4d9f; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cm-editor { height: 100%; }
+.cm-editor.cm-focused { outline: none; }
+.cm-scroller { font-family: inherit; line-height: 1.5; }
+
+/* pybrace */
+.pybrace-hidden-colon { color: transparent; }
+.pybrace-open, .pybrace-close { font-weight: bold; white-space: pre; }
+.pybrace-close { display: inline-block; }
+
+/* command palette */
+#palette {
+  position: fixed; top: 12%; left: 50%; transform: translateX(-50%);
+  width: min(600px, 90vw); background: var(--bg-alt);
+  border: 1px solid var(--border); box-shadow: 0 8px 24px #000a; z-index: 10;
+}
+#palette[hidden] { display: none; }
+#palette input {
+  width: 100%; box-sizing: border-box; padding: 4px 8px;
+  background: var(--bg); color: var(--fg); border: 0; outline: 0; font: inherit;
+}
+#palette ul { margin: 0; padding: 0; list-style: none; max-height: 300px; overflow: auto; }
+#palette li { padding: 2px 8px; cursor: pointer; }
+#palette li.active { background: #3d2868; }

@@ -1,0 +1,8 @@
+**/target
+**/dist
+.direnv
+*.7z
+*.zip
+*.gz
+*.tar
+*.tar.*

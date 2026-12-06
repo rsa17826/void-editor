@@ -1,0 +1,22 @@
+# Void editor (Tauri + CodeMirror 6)
+
+## Run
+Arch: `sudo pacman -S webkit2gtk-4.1 base-devel rust nodejs npm`
+Then:
+    npm install
+    WEBKIT_DISABLE_DMABUF_RENDERER=1 npm run tauri dev   # env var avoids blank window on NVIDIA/Wayland
+    npm run tauri build                                  # release binary
+Tests: `npm test` (pybrace logic), `npm run build` (typecheck + bundle).
+
+## Keys
+^e next occurrence / add cursor, ^+l all occurrences, ^!up/down add cursor above/below,
+^click or ^drag new cursor, ^d delete line, ^z / ^+z undo / redo, ^u cursor undo, ^a select all,
+^f find (!r regex, !w word, !c case), ^+f find+replace, ^+\ matching bracket,
++!right / +!left grow/shrink selection by bracket section, ^up/^down (and !up/!down) indent-jump,
+^+i format (pybrace blank lines), ^+p command palette, ^o open, ^s save, ^+s save as.
+
+## Layout
+src/pybrace-core.ts  pure pybrace logic (ported from the VS Code extension)
+src/pybrace.ts       CodeMirror decorations: hidden ':' + "{ ", virtual "}" widgets
+src/main.ts          editor setup, keymap, file ops, palette
+src-tauri/           Rust shell (read_text / write_text commands, dialog plugin)
