@@ -1,7 +1,7 @@
 #!/usr/bin/env sh
-if test -n "$(git status --porcelain)";then
-npm run build
-cargo tauri build --no-bundle
-push
+if test -n "$(git status --porcelain)"; then
+  npm run build
+  cargo tauri build --no-bundle
+  push
 fi
 ./src-tauri/target/release/void-editor

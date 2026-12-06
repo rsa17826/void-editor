@@ -39,6 +39,7 @@ import {
 import { python } from "@codemirror/lang-python"
 import { invoke } from "@tauri-apps/api/core"
 import { open, save } from "@tauri-apps/plugin-dialog"
+import { formatText } from "./formatters.ts"
 import { voidTheme } from "./theme.ts"
 import { formatPython, pybraceExtension, pybraceField } from "./pybrace.ts"
 import {
@@ -105,6 +106,26 @@ async function saveFile(forceAs = false): Promise<boolean> {
   return true
 }
 
+async function formatDocument(): Promise<boolean> {
+  const before = view.state.doc.toString()
+  const after = await formatText(before, currentPath ?? "untitled.py")
+  if (after === before) return true
+  // Replace only the part that changed so cursors and scroll position stay put.
+  let start = 0
+  while (start < before.length && start < after.length && before[start] === after[start]) start++
+  let endB = before.length
+  let endA = after.length
+  while (endB > start && endA > start && before[endB - 1] === after[endA - 1]) {
+    endB--
+    endA--
+  }
+  view.dispatch({
+    changes: { from: start, to: endB, insert: after.slice(start, endA) },
+    userEvent: "input.format",
+  })
+  return true
+}
+
 // ---- Language (python gets the pybrace decorations) -----------------------
 const languageSlot = new Compartment()
 
@@ -146,7 +167,8 @@ const commands: Cmd[] = [
   { name: "File: Open...", run: () => openFile() },
   { name: "File: Save", run: () => saveFile() },
   { name: "File: Save As...", run: () => saveFile(true) },
-  { name: "Format Document (pybrace blank lines)", run: formatPython },
+  { name: "Format Document", run: formatDocument },
+  { name: "Format: pybrace blank lines only", run: formatPython },
   { name: "Find", run: openSearchPanel },
   { name: "Select All", run: selectAll },
   { name: "Delete Line", run: deleteLine },
@@ -176,6 +198,7 @@ const vscodeKeys: KeyBinding[] = [
   { key: "Mod-s", run: () => (void saveFile(), true), preventDefault: true },
   { key: "Mod-Shift-s", run: () => (void saveFile(true), true), preventDefault: true },
   { key: "Mod-o", run: () => (void openFile(), true), preventDefault: true },
+  { key: "Shift-Alt-g", run: () => (void formatDocument(), true), preventDefault: true },
   { key: "Mod-Shift-i", run: formatPython },
   { key: "Mod-Shift-p", run: () => (showPalette(), true), preventDefault: true },
   { key: "Mod-l", run: selectLine },

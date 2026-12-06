@@ -211,3 +211,16 @@ export function formatEdits(lines: string[]): FormatEdit[] {
 
   return edits
 }
+
+/** Apply `formatEdits` to a whole text and return the result. */
+export function padBlankLines(text: string): string {
+  const lines = text.split("\n")
+  const out: string[] = []
+  const byLine = new Map(formatEdits(lines).map((e) => [e.line, e.newlines]))
+  lines.forEach((l, i) => {
+    const n = byLine.get(i)
+    if (n) for (let k = 0; k < n; k++) out.push("")
+    out.push(l)
+  })
+  return out.join("\n")
+}

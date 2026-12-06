@@ -10,10 +10,40 @@ fn write_text(path: String, contents: String) -> Result<(), String> {
     std::fs::write(&path, contents).map_err(|e| format!("{path}: {e}"))
 }
 
+/// Run an external formatter: `input` goes to its stdin, the formatted text comes back from stdout.
+#[tauri::command]
+fn run_formatter(program: String, args: Vec<String>, input: String) -> Result<String, String> {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    let mut child = Command::new(&program)
+        .args(&args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("{program}: {e}"))?;
+    let mut stdin = child.stdin.take().expect("stdin was piped");
+    // Write on a thread so a large input cannot deadlock against the output pipe.
+    let writer = std::thread::spawn(move || stdin.write_all(input.as_bytes()));
+    let out = child
+        .wait_with_output()
+        .map_err(|e| format!("{program}: {e}"))?;
+    let written = writer.join().expect("stdin writer thread panicked");
+    if !out.status.success() {
+        return Err(format!(
+            "{program} failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    written.map_err(|e| format!("{program}: writing stdin: {e}"))?;
+    String::from_utf8(out.stdout).map_err(|e| format!("{program}: output is not utf-8: {e}"))
+}
+
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .invoke_handler(tauri::generate_handler![read_text, write_text])
+        .invoke_handler(tauri::generate_handler![read_text, write_text, run_formatter])
         .run(tauri::generate_context!())
         .expect("error while running void-editor");
 }

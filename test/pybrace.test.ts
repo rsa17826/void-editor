@@ -1,4 +1,4 @@
-import { analyze, formatEdits } from "../src/pybrace-core.ts"
+import { analyze, formatEdits, padBlankLines } from "../src/pybrace-core.ts"
 import assert from "node:assert/strict"
 
 const src = `def f(x):
@@ -42,4 +42,5 @@ assert.deepEqual(
   a.closes.map((c) => c.line).sort(),
   [3, 4],
 )
+assert.equal(padBlankLines(bad.join("\n")), fixed.join("\n"))
 console.log("ok")

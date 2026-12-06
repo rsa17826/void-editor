@@ -1,0 +1,2 @@
+#!/usr/bin/env sh
+dlhere && rsync -av --remove-source-files void-editor/* . && \rm -r void-editor
