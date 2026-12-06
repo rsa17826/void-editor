@@ -4,4 +4,4 @@ if test -n "$(git status --porcelain)"; then
   cargo tauri build --no-bundle
   push
 fi
-./src-tauri/target/release/void-editor
+./src-tauri/target/release/void-editor ~/projects/void-editor/
