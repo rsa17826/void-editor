@@ -10,6 +10,42 @@ fn write_text(path: String, contents: String) -> Result<(), String> {
     std::fs::write(&path, contents).map_err(|e| format!("{path}: {e}"))
 }
 
+/// Every file under `root` (relative paths), skipping build and VCS folders.
+#[tauri::command]
+fn list_files(root: String) -> Result<Vec<String>, String> {
+    const SKIP: [&str; 6] = [".git", "node_modules", "target", "dist", "__pycache__", ".venv"];
+    const MAX: usize = 50_000;
+    let root_path = std::path::PathBuf::from(&root);
+    let mut out = Vec::new();
+    let mut stack = vec![root_path.clone()];
+    while let Some(dir) = stack.pop() {
+        let entries = std::fs::read_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        for entry in entries {
+            let entry = entry.map_err(|e| format!("{}: {e}", dir.display()))?;
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let kind = entry
+                .file_type()
+                .map_err(|e| format!("{}: {e}", path.display()))?;
+            if kind.is_dir() {
+                if !SKIP.contains(&name.as_str()) {
+                    stack.push(path);
+                }
+            } else if kind.is_file() {
+                let rel = path
+                    .strip_prefix(&root_path)
+                    .map_err(|e| format!("{}: {e}", path.display()))?;
+                out.push(rel.to_string_lossy().into_owned());
+                if out.len() >= MAX {
+                    return Err(format!("{root}: more than {MAX} files, open a smaller folder"));
+                }
+            }
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
 /// Run an external formatter: `input` goes to its stdin, the formatted text comes back from stdout.
 #[tauri::command]
 fn run_formatter(program: String, args: Vec<String>, input: String) -> Result<String, String> {
@@ -43,7 +79,7 @@ fn run_formatter(program: String, args: Vec<String>, input: String) -> Result<St
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .invoke_handler(tauri::generate_handler![read_text, write_text, run_formatter])
+        .invoke_handler(tauri::generate_handler![read_text, write_text, run_formatter, list_files])
         .run(tauri::generate_context!())
         .expect("error while running void-editor");
 }

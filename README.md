@@ -20,3 +20,9 @@ src/pybrace-core.ts  pure pybrace logic (ported from the VS Code extension)
 src/pybrace.ts       CodeMirror decorations: hidden ':' + "{ ", virtual "}" widgets
 src/main.ts          editor setup, keymap, file ops, palette
 src-tauri/           Rust shell (read_text / write_text commands, dialog plugin)
+
+## More keys
+^k o open folder, ^p go to file in workspace, ^tab / ^+tab next / previous file, ^k u close all, ^w close file,
+^\ split right (same file, kept in sync), ^!left / ^!right move the active tab to the split on that side
+(creates a split if there is none, removes a split that becomes empty), !left / !right focus the split on that side,
++!i cursor at the end of each selected line.

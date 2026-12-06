@@ -1,7 +1,8 @@
 import "./style.css"
-import { Compartment, EditorState, Prec } from "@codemirror/state"
+import { Annotation, Compartment, EditorSelection, EditorState, Prec, Transaction } from "@codemirror/state"
 import {
   EditorView,
+  type ViewUpdate,
   drawSelection,
   dropCursor,
   highlightActiveLine,
@@ -13,7 +14,6 @@ import {
 import {
   cursorMatchingBracket,
   defaultKeymap,
-  deleteLine,
   history,
   historyKeymap,
   indentWithTab,
@@ -38,7 +38,8 @@ import {
 } from "@codemirror/search"
 import { python } from "@codemirror/lang-python"
 import { invoke } from "@tauri-apps/api/core"
-import { open, save } from "@tauri-apps/plugin-dialog"
+import { ask, open, save } from "@tauri-apps/plugin-dialog"
+import { cursorsAtLineEnds, deleteLines } from "./lines.ts"
 import { formatText } from "./formatters.ts"
 import { voidTheme } from "./theme.ts"
 import { formatPython, pybraceExtension, pybraceField } from "./pybrace.ts"
@@ -57,7 +58,7 @@ import {
 // ---- Errors are shown, never swallowed -----------------------------------
 const errorEl = document.getElementById("error")!
 const infoEl = document.getElementById("info")!
-const nameEl = document.getElementById("file-name")!
+const editorsEl = document.getElementById("editors")!
 
 function showErrorToUser(msg: string): void {
   errorEl.textContent = msg
@@ -67,64 +68,33 @@ window.addEventListener("unhandledrejection", (e) =>
   showErrorToUser(String(e.reason?.message ?? e.reason)),
 )
 
-// ---- File state ------------------------------------------------------------
-let currentPath: string | null = null
-let dirty = false
-
-function updateTitle(): void {
-  const name = currentPath ? currentPath.split(/[\\/]/).pop() : "untitled.py"
-  nameEl.textContent = `${dirty ? "● " : ""}${name}`
-  document.title = `${name} - Void`
+// ---- Buffers, groups (splits) and workspace -------------------------------------
+interface Buffer {
+  key: string // buffers with the same key are views of one file and stay in sync
+  path: string | null // null = untitled
+  state: EditorState
+  dirty: boolean
 }
 
-async function openFile(): Promise<boolean> {
-  const path = await open({ multiple: false, directory: false })
-  if (path === null) return true
-  const text = await invoke<string>("read_text", { path })
-  currentPath = path
-  view.dispatch({
-    changes: { from: 0, to: view.state.doc.length, insert: text },
-    userEvent: "input.open",
-  })
-  dirty = false
-  setLanguage(path)
-  updateTitle()
-  return true
+interface Group {
+  buffers: Buffer[]
+  active: Buffer
+  view: EditorView
+  el: HTMLElement
+  tabsEl: HTMLElement
 }
 
-async function saveFile(forceAs = false): Promise<boolean> {
-  let path = currentPath
-  if (path === null || forceAs) {
-    path = await save({ defaultPath: currentPath ?? "untitled.py" })
-    if (path === null) return true
-  }
-  await invoke("write_text", { path, contents: view.state.doc.toString() })
-  currentPath = path
-  dirty = false
-  setLanguage(path)
-  updateTitle()
-  return true
-}
+const groups: Group[] = []
+let focused: Group
+let workspace: string | null = null
+let untitledCount = 0
 
-async function formatDocument(): Promise<boolean> {
-  const before = view.state.doc.toString()
-  const after = await formatText(before, currentPath ?? "untitled.py")
-  if (after === before) return true
-  // Replace only the part that changed so cursors and scroll position stay put.
-  let start = 0
-  while (start < before.length && start < after.length && before[start] === after[start]) start++
-  let endB = before.length
-  let endA = after.length
-  while (endB > start && endA > start && before[endB - 1] === after[endA - 1]) {
-    endB--
-    endA--
-  }
-  view.dispatch({
-    changes: { from: start, to: endB, insert: after.slice(start, endA) },
-    userEvent: "input.format",
-  })
-  return true
-}
+const baseName = (p: string | null) => (p ? p.split(/[\\/]/).pop()! : "untitled.py")
+const allBuffers = () => groups.flatMap((g) => g.buffers)
+const groupOfView = (v: EditorView) => groups.find((g) => g.view === v)!
+
+/** Marks changes copied from another view of the same file, so they are not copied back. */
+const synced = Annotation.define<boolean>()
 
 // ---- Language (python gets the pybrace decorations) -----------------------
 const languageSlot = new Compartment()
@@ -132,10 +102,6 @@ const languageSlot = new Compartment()
 function languageFor(path: string | null) {
   if (path === null || path.endsWith(".py")) return [python(), pybraceExtension]
   return []
-}
-
-function setLanguage(path: string | null): void {
-  view.dispatch({ effects: languageSlot.reconfigure(languageFor(path)) })
 }
 
 // ---- Search toggles (Alt+R / Alt+W / Alt+C) ---------------------------------
@@ -157,37 +123,31 @@ function toggleSearch(flag: "caseSensitive" | "regexp" | "wholeWord") {
   }
 }
 
-// ---- Commands (also listed in the palette) --------------------------------
-interface Cmd {
-  name: string
-  run: (v: EditorView) => boolean | Promise<boolean>
+// ---- Commands ----------------------------------------------------------------
+interface Item {
+  label: string
+  run: () => unknown
 }
 
-const commands: Cmd[] = [
-  { name: "File: Open...", run: () => openFile() },
-  { name: "File: Save", run: () => saveFile() },
-  { name: "File: Save As...", run: () => saveFile(true) },
-  { name: "Format Document", run: formatDocument },
-  { name: "Format: pybrace blank lines only", run: formatPython },
-  { name: "Find", run: openSearchPanel },
-  { name: "Select All", run: selectAll },
-  { name: "Delete Line", run: deleteLine },
-  { name: "Expand Selection to Next Brackets", run: expandBracketSection },
-  { name: "Shrink Selection", run: shrinkBracketSection },
-]
+const run = (fn: () => unknown) => () => (void fn(), true)
 
-// ---- Keymap (VS Code style) --------------------------------------------------
 const panelScope = "editor search-panel"
 
 const vscodeKeys: KeyBinding[] = [
-  { key: "Mod-d", run: deleteLine },
+  { key: "Mod-d", run: deleteLines },
   { key: "Mod-e", run: selectNextOccurrence, preventDefault: true },
   { key: "Mod-Shift-l", run: selectSelectionMatches, preventDefault: true },
+  { key: "Shift-Alt-i", run: cursorsAtLineEnds, preventDefault: true },
   { key: "Mod-Shift-\\", run: cursorMatchingBracket },
   { key: "Mod-ArrowUp", run: indentJumpUp, shift: selectIndentJumpUp },
   { key: "Mod-ArrowDown", run: indentJumpDown, shift: selectIndentJumpDown },
   { key: "Alt-ArrowUp", run: indentJumpUp, shift: selectIndentJumpUp },
   { key: "Alt-ArrowDown", run: indentJumpDown, shift: selectIndentJumpDown },
+  { key: "Alt-ArrowLeft", run: run(() => focusGroup(-1)), preventDefault: true },
+  { key: "Alt-ArrowRight", run: run(() => focusGroup(1)), preventDefault: true },
+  { key: "Mod-Alt-ArrowLeft", run: run(() => moveTab(-1)), preventDefault: true },
+  { key: "Mod-Alt-ArrowRight", run: run(() => moveTab(1)), preventDefault: true },
+  { key: "Mod-\\", run: run(splitRight), preventDefault: true },
   { key: "Shift-Alt-ArrowRight", run: expandBracketSection },
   { key: "Shift-Alt-ArrowLeft", run: shrinkBracketSection },
   { key: "Mod-f", run: openSearchPanel, scope: panelScope, preventDefault: true },
@@ -195,20 +155,50 @@ const vscodeKeys: KeyBinding[] = [
   { key: "Alt-r", run: toggleSearch("regexp"), scope: panelScope },
   { key: "Alt-w", run: toggleSearch("wholeWord"), scope: panelScope },
   { key: "Alt-c", run: toggleSearch("caseSensitive"), scope: panelScope },
-  { key: "Mod-s", run: () => (void saveFile(), true), preventDefault: true },
-  { key: "Mod-Shift-s", run: () => (void saveFile(true), true), preventDefault: true },
-  { key: "Mod-o", run: () => (void openFile(), true), preventDefault: true },
-  { key: "Shift-Alt-g", run: () => (void formatDocument(), true), preventDefault: true },
+  { key: "Mod-s", run: run(() => saveFile()), preventDefault: true },
+  { key: "Mod-Shift-s", run: run(() => saveFile(true)), preventDefault: true },
+  { key: "Mod-o", run: run(openFile), preventDefault: true },
+  { key: "Mod-k o", run: run(openFolder), preventDefault: true },
+  { key: "Mod-k u", run: run(closeAll), preventDefault: true },
+  { key: "Mod-w", run: run(() => closeBuffer(focused, focused.active)), preventDefault: true },
+  { key: "Mod-p", run: run(quickOpen), preventDefault: true },
+  { key: "Ctrl-Tab", run: () => (cycle(1), true), preventDefault: true },
+  { key: "Ctrl-Shift-Tab", run: () => (cycle(-1), true), preventDefault: true },
+  { key: "Shift-Alt-g", run: run(formatDocument), preventDefault: true },
   { key: "Mod-Shift-i", run: formatPython },
-  { key: "Mod-Shift-p", run: () => (showPalette(), true), preventDefault: true },
+  { key: "Mod-Shift-p", run: () => (showPicker(commands, "Type a command"), true), preventDefault: true },
   { key: "Mod-l", run: selectLine },
 ]
 
-// ---- Editor ------------------------------------------------------------------
-const view = new EditorView({
-  parent: document.getElementById("editor")!,
-  state: EditorState.create({
-    doc: "def greet(name):\n    if name:\n        print(name)\n    else:\n        print('nobody')\n\n    return 1\n\n\nclass A:\n    def go(self):\n        pass\n",
+const commands: Item[] = [
+  { label: "File: Open...", run: openFile },
+  { label: "File: Open Folder...", run: openFolder },
+  { label: "File: Quick Open", run: quickOpen },
+  { label: "File: Save", run: () => saveFile() },
+  { label: "File: Save As...", run: () => saveFile(true) },
+  { label: "File: Close", run: () => closeBuffer(focused, focused.active) },
+  { label: "File: Close All", run: closeAll },
+  { label: "File: Next", run: () => cycle(1) },
+  { label: "File: Previous", run: () => cycle(-1) },
+  { label: "View: Split Right", run: splitRight },
+  { label: "View: Move Tab Left", run: () => moveTab(-1) },
+  { label: "View: Move Tab Right", run: () => moveTab(1) },
+  { label: "View: Focus Left Split", run: () => focusGroup(-1) },
+  { label: "View: Focus Right Split", run: () => focusGroup(1) },
+  { label: "Format Document", run: formatDocument },
+  { label: "Format: pybrace blank lines only", run: () => formatPython(focused.view) },
+  { label: "Find", run: () => openSearchPanel(focused.view) },
+  { label: "Select All", run: () => selectAll(focused.view) },
+  { label: "Delete Line", run: () => deleteLines(focused.view) },
+  { label: "Add Cursors to Line Ends", run: () => cursorsAtLineEnds(focused.view) },
+  { label: "Expand Selection to Next Brackets", run: () => expandBracketSection(focused.view) },
+  { label: "Shrink Selection", run: () => shrinkBracketSection(focused.view) },
+]
+
+// ---- Editor state per buffer --------------------------------------------------
+function makeState(doc: string, path: string | null): EditorState {
+  return EditorState.create({
+    doc,
     extensions: [
       Prec.highest(keymap.of(vscodeKeys)),
       lineNumbers(),
@@ -227,88 +217,464 @@ const view = new EditorView({
       EditorView.clickAddsSelectionRange.of((e) => e.ctrlKey),
       keymap.of([indentWithTab, ...searchKeymap, ...historyKeymap, ...defaultKeymap]),
       voidTheme,
-      languageSlot.of(languageFor(null)),
-      EditorView.updateListener.of((u) => {
-        if (u.docChanged) {
-          dirty = true
-          updateTitle()
-        }
-        const expanding = u.transactions.some((t) => t.isUserEvent("select.expand"))
-        if ((u.selectionSet || u.docChanged) && !expanding) resetExpandHistory()
-        const err = u.state.field(pybraceField, false)?.error ?? null
-        if (err) showErrorToUser(err)
-        else if (errorEl.textContent?.startsWith("pybrace:")) showErrorToUser("")
-        const sel = u.state.selection
-        const line = u.state.doc.lineAt(sel.main.head)
-        infoEl.textContent = `Ln ${line.number}, Col ${sel.main.head - line.from + 1}${
-          sel.ranges.length > 1 ? `  ${sel.ranges.length} cursors` : ""
-        }`
+      languageSlot.of(languageFor(path)),
+      EditorView.domEventHandlers({
+        focus: (_e, v) => {
+          setFocused(groupOfView(v))
+        },
       }),
+      EditorView.updateListener.of(onUpdate),
     ],
-  }),
-})
-view.focus()
-updateTitle()
+  })
+}
 
-// ---- Command palette ---------------------------------------------------------
-const paletteEl = document.getElementById("palette")!
-const paletteInput = document.getElementById("palette-input") as HTMLInputElement
-const paletteList = document.getElementById("palette-list")!
-let paletteIndex = 0
-let paletteMatches: Cmd[] = commands
+function makeBuffer(path: string | null, text: string, key?: string): Buffer {
+  const k = key ?? path ?? `untitled:${++untitledCount}`
+  return { key: k, path, state: makeState(text, path), dirty: false }
+}
 
-function renderPalette(): void {
-  const q = paletteInput.value.toLowerCase()
-  paletteMatches = commands.filter((c) => c.name.toLowerCase().includes(q))
-  paletteIndex = Math.min(paletteIndex, Math.max(0, paletteMatches.length - 1))
-  paletteList.replaceChildren(
-    ...paletteMatches.map((c, i) => {
-      const li = document.createElement("li")
-      li.textContent = c.name
-      if (i === paletteIndex) li.className = "active"
-      li.onmousedown = (e) => {
-        e.preventDefault()
-        runPalette(c)
+function onUpdate(u: ViewUpdate): void {
+  const g = groupOfView(u.view)
+  if (u.docChanged) {
+    const buf = g.active
+    // Keep every other view of the same file identical.
+    if (!u.transactions.some((t) => t.annotation(synced))) {
+      for (const og of groups) {
+        if (og === g) continue
+        for (const b of og.buffers) {
+          if (b.key !== buf.key) continue
+          const spec = {
+            changes: u.changes,
+            annotations: [synced.of(true), Transaction.addToHistory.of(false)],
+          }
+          if (b === og.active) og.view.dispatch(spec)
+          else b.state = b.state.update(spec).state
+        }
       }
-      return li
+    }
+    if (!buf.dirty) setDirty(buf.key, true)
+  }
+  const expanding = u.transactions.some((t) => t.isUserEvent("select.expand"))
+  if ((u.selectionSet || u.docChanged) && !expanding) resetExpandHistory()
+  if (g === focused) refreshStatus(u.state)
+}
+
+function setDirty(key: string, dirty: boolean): void {
+  for (const b of allBuffers()) if (b.key === key) b.dirty = dirty
+  groups.forEach(renderTabs)
+}
+
+function refreshStatus(state: EditorState): void {
+  const err = state.field(pybraceField, false)?.error ?? null
+  if (err) showErrorToUser(err)
+  else if (errorEl.textContent?.startsWith("pybrace:")) showErrorToUser("")
+  const sel = state.selection
+  const line = state.doc.lineAt(sel.main.head)
+  infoEl.textContent = `Ln ${line.number}, Col ${sel.main.head - line.from + 1}${
+    sel.ranges.length > 1 ? `  ${sel.ranges.length} cursors` : ""
+  }`
+}
+
+function renderTabs(g: Group): void {
+  g.tabsEl.replaceChildren(
+    ...g.buffers.map((b) => {
+      const tab = document.createElement("div")
+      tab.className = "tab" + (b === g.active ? " active" : "")
+      tab.title = b.path ?? "untitled"
+      const label = document.createElement("span")
+      label.textContent = `${b.dirty ? "● " : ""}${baseName(b.path)}`
+      const close = document.createElement("span")
+      close.className = "tab-close"
+      close.textContent = "×"
+      close.onmousedown = (e) => {
+        e.preventDefault()
+        e.stopPropagation()
+        void closeBuffer(g, b)
+      }
+      tab.onmousedown = (e) => {
+        e.preventDefault()
+        if (e.button === 1) {
+          void closeBuffer(g, b)
+        } else {
+          setFocused(g)
+          activate(g, b)
+        }
+      }
+      tab.append(label, close)
+      return tab
     }),
   )
 }
 
-function showPalette(): void {
+function setFocused(g: Group): void {
+  focused = g
+  groups.forEach((x) => x.el.classList.toggle("focused", x === g))
+  document.title = `${baseName(g.active.path)}${workspace ? " - " + baseName(workspace) : ""} - Void`
+  refreshStatus(g.view.state)
+}
+
+/** Show `buf` in group `g`. */
+function activate(g: Group, buf: Buffer, takeFocus = true): void {
+  g.active.state = g.view.state
+  g.active = buf
+  g.view.setState(buf.state)
+  renderTabs(g)
+  if (g === focused) setFocused(g)
+  if (takeFocus) g.view.focus()
+}
+
+/** Show an already open buffer, wherever it lives. */
+function activateBuffer(buf: Buffer): void {
+  const g = groups.find((x) => x.buffers.includes(buf))!
+  setFocused(g)
+  activate(g, buf)
+}
+
+// Wheel scrolling moves exactly by the wheel delta: no smooth or kinetic scrolling.
+function disableSmoothScroll(view: EditorView): void {
+  const sc = view.scrollDOM
+  sc.addEventListener(
+    "wheel",
+    (e) => {
+      if (e.ctrlKey) return
+      e.preventDefault()
+      const unit = e.deltaMode === 1 ? view.defaultLineHeight : e.deltaMode === 2 ? sc.clientHeight : 1
+      sc.scrollTop += e.deltaY * unit
+      sc.scrollLeft += e.deltaX * unit
+    },
+    { passive: false },
+  )
+}
+
+function createGroup(index: number, buf: Buffer): Group {
+  const el = document.createElement("div")
+  el.className = "group"
+  const tabsEl = document.createElement("div")
+  tabsEl.className = "tabs"
+  const editorEl = document.createElement("div")
+  editorEl.className = "editor"
+  el.append(tabsEl, editorEl)
+  editorsEl.insertBefore(el, editorsEl.children[index] ?? null)
+  const view = new EditorView({ parent: editorEl, state: buf.state })
+  disableSmoothScroll(view)
+  const g: Group = { buffers: [buf], active: buf, view, el, tabsEl }
+  groups.splice(index, 0, g)
+  renderTabs(g)
+  return g
+}
+
+function removeGroup(g: Group): void {
+  const i = groups.indexOf(g)
+  g.view.destroy()
+  g.el.remove()
+  groups.splice(i, 1)
+  if (focused === g) {
+    const next = groups[Math.min(i, groups.length - 1)]
+    setFocused(next)
+    next.view.focus()
+  }
+}
+
+// ---- Splits -----------------------------------------------------------------------
+/** Ctrl+\: show the current file in a new split on the right. */
+function splitRight(): void {
+  const g = focused
+  const buf = g.active
+  g.active.state = g.view.state
+  const text = g.view.state.doc.toString()
+  const copy = makeBuffer(buf.path, text, buf.key)
+  copy.dirty = buf.dirty
+  copy.state = copy.state.update({ selection: g.view.state.selection }).state
+  const ng = createGroup(groups.indexOf(g) + 1, copy)
+  setFocused(ng)
+  ng.view.focus()
+}
+
+/** Ctrl+Alt+Left/Right: move the active tab one split over, creating or removing splits as needed. */
+function moveTab(dir: 1 | -1): void {
+  const g = focused
+  const buf = g.active
+  g.active.state = g.view.state
+  const i = groups.indexOf(g)
+  const j = i + dir
+  const index = g.buffers.indexOf(buf)
+  g.buffers.splice(index, 1)
+
+  let target: Group
+  if (j < 0 || j >= groups.length) {
+    target = createGroup(dir > 0 ? i + 1 : i, buf)
+  } else {
+    target = groups[j]
+    const twin = target.buffers.find((b) => b.key === buf.key)
+    if (twin) {
+      activate(target, twin, false)
+    } else {
+      target.buffers.push(buf)
+      activate(target, buf, false)
+    }
+  }
+
+  if (g.buffers.length === 0) {
+    removeGroup(g)
+  } else {
+    activate(g, g.buffers[Math.min(index, g.buffers.length - 1)], false)
+  }
+  setFocused(target)
+  target.view.focus()
+}
+
+/** Alt+Left/Right: focus the split in that direction. */
+function focusGroup(dir: 1 | -1): void {
+  const j = groups.indexOf(focused) + dir
+  if (j < 0 || j >= groups.length) return
+  setFocused(groups[j])
+  groups[j].view.focus()
+}
+
+// ---- File operations -----------------------------------------------------------
+async function openPath(path: string): Promise<void> {
+  const g = focused
+  const existing = g.buffers.find((b) => b.path === path)
+  if (existing) return activate(g, existing)
+  const other = allBuffers().find((b) => b.path === path)
+  const text = other ? other.state.doc.toString() : await invoke<string>("read_text", { path })
+  // Reuse an untouched empty untitled buffer instead of leaving it behind.
+  const pristine = g.buffers.find(
+    (b) => b.path === null && !b.dirty && (b === g.active ? g.view.state : b.state).doc.length === 0,
+  )
+  if (pristine && groups.every((x) => x.buffers.every((b) => b === pristine || b.key !== pristine.key))) {
+    g.buffers.splice(g.buffers.indexOf(pristine), 1)
+  }
+  const buf = makeBuffer(path, text)
+  buf.dirty = other?.dirty ?? false
+  g.buffers.push(buf)
+  activate(g, buf)
+}
+
+async function openFile(): Promise<void> {
+  const path = await open({ multiple: false, directory: false, defaultPath: workspace ?? undefined })
+  if (path !== null) await openPath(path)
+}
+
+async function openFolder(): Promise<void> {
+  const dir = await open({ multiple: false, directory: true })
+  if (dir === null) return
+  workspace = dir
+  setFocused(focused)
+  showPicker(await workspaceItems(), "Go to file in " + baseName(dir))
+}
+
+async function saveFile(forceAs = false): Promise<void> {
+  const g = focused
+  const buf = g.active
+  let path = buf.path
+  if (path === null || forceAs) {
+    const chosen = await save({ defaultPath: path ?? workspace ?? "untitled.py" })
+    if (chosen === null) return
+    path = chosen
+  }
+  await invoke("write_text", { path, contents: g.view.state.doc.toString() })
+  const oldKey = buf.key
+  for (const og of groups) {
+    for (const b of og.buffers) {
+      if (b.key !== oldKey) continue
+      b.key = path
+      b.path = path
+      b.dirty = false
+      const effects = languageSlot.reconfigure(languageFor(path))
+      if (b === og.active) og.view.dispatch({ effects })
+      else b.state = b.state.update({ effects }).state
+    }
+  }
+  groups.forEach(renderTabs)
+  setFocused(g)
+}
+
+async function confirmDiscard(count: number): Promise<boolean> {
+  return ask(`${count} file${count === 1 ? " has" : "s have"} unsaved changes. Close anyway?`, {
+    title: "Void",
+    kind: "warning",
+  })
+}
+
+async function closeBuffer(g: Group, buf: Buffer): Promise<void> {
+  // Unsaved work is only at risk when no other split shows the same file.
+  const shownElsewhere = allBuffers().some((b) => b !== buf && b.key === buf.key)
+  if (buf.dirty && !shownElsewhere && !(await confirmDiscard(1))) return
+  const i = g.buffers.indexOf(buf)
+  g.buffers.splice(i, 1)
+  if (g.buffers.length === 0) {
+    if (groups.length > 1) return removeGroup(g)
+    g.buffers.push(makeBuffer(null, ""))
+    return activate(g, g.buffers[0])
+  }
+  if (buf === g.active) activate(g, g.buffers[Math.min(i, g.buffers.length - 1)])
+  else renderTabs(g)
+}
+
+async function closeAll(): Promise<void> {
+  const dirty = new Set(allBuffers().filter((b) => b.dirty).map((b) => b.key)).size
+  if (dirty > 0 && !(await confirmDiscard(dirty))) return
+  while (groups.length > 1) removeGroup(groups[groups.length - 1])
+  const g = groups[0]
+  g.buffers = [makeBuffer(null, "")]
+  setFocused(g)
+  activate(g, g.buffers[0])
+}
+
+function cycle(dir: 1 | -1): void {
+  const g = focused
+  if (g.buffers.length < 2) return
+  const i = g.buffers.indexOf(g.active)
+  activate(g, g.buffers[(i + dir + g.buffers.length) % g.buffers.length])
+}
+
+async function formatDocument(): Promise<void> {
+  const g = focused
+  const before = g.view.state.doc.toString()
+  const after = await formatText(before, g.active.path ?? "untitled.py")
+  if (after === before) return
+  // Replace only the part that changed so cursors and scroll position stay put.
+  let start = 0
+  while (start < before.length && start < after.length && before[start] === after[start]) start++
+  let endB = before.length
+  let endA = after.length
+  while (endB > start && endA > start && before[endB - 1] === after[endA - 1]) {
+    endB--
+    endA--
+  }
+  g.view.dispatch({
+    changes: { from: start, to: endB, insert: after.slice(start, endA) },
+    userEvent: "input.format",
+  })
+}
+
+// ---- Quick open ----------------------------------------------------------------
+async function workspaceItems(): Promise<Item[]> {
+  const seen = new Set<string>()
+  const items: Item[] = []
+  for (const b of allBuffers()) {
+    if (seen.has(b.key)) continue
+    seen.add(b.key)
+    items.push({
+      label: `${b.dirty ? "● " : ""}${b.path ? relative(b.path) : "untitled.py"}`,
+      run: () => activateBuffer(b),
+    })
+  }
+  if (workspace === null) return items
+  const root = workspace
+  const files = await invoke<string[]>("list_files", { root })
+  const openPaths = new Set(allBuffers().map((b) => b.path))
+  for (const rel of files) {
+    const abs = `${root}/${rel}`
+    if (!openPaths.has(abs)) items.push({ label: rel, run: () => openPath(abs) })
+  }
+  return items
+}
+
+function relative(path: string): string {
+  return workspace && path.startsWith(workspace + "/") ? path.slice(workspace.length + 1) : path
+}
+
+async function quickOpen(): Promise<void> {
+  if (workspace === null) showErrorToUser("No folder open: press ^k then o to open one")
+  showPicker(await workspaceItems(), "Go to file")
+}
+
+// ---- Picker (command palette and quick open) -----------------------------------
+const paletteEl = document.getElementById("palette")!
+const paletteInput = document.getElementById("palette-input") as HTMLInputElement
+const paletteList = document.getElementById("palette-list")!
+let pickerItems: Item[] = []
+let pickerMatches: Item[] = []
+let pickerIndex = 0
+
+/** Subsequence match; higher is better, -1 means no match. */
+function fuzzy(q: string, s: string): number {
+  const query = q.toLowerCase()
+  const text = s.toLowerCase()
+  let qi = 0
+  let score = 0
+  let prev = -2
+  for (let i = 0; i < text.length && qi < query.length; i++) {
+    if (text[i] !== query[qi]) continue
+    score += (i === prev + 1 ? 5 : 1) + (i === 0 || "/._- ".includes(text[i - 1]) ? 3 : 0)
+    prev = i
+    qi++
+  }
+  return qi === query.length ? score - text.length * 0.01 : -1
+}
+
+/** Like fuzzy, but a match inside the file name itself ranks above a match in the folders. */
+function fuzzyPath(q: string, label: string): number {
+  const full = fuzzy(q, label)
+  const base = fuzzy(q, label.split("/").pop()!)
+  return base >= 0 ? Math.max(full, base + 20) : full
+}
+
+function renderPicker(): void {
+  const q = paletteInput.value
+  pickerMatches =
+    q === ""
+      ? pickerItems
+      : pickerItems
+          .map((item) => ({ item, score: fuzzyPath(q, item.label) }))
+          .filter((m) => m.score >= 0)
+          .sort((a, b) => b.score - a.score)
+          .map((m) => m.item)
+  pickerMatches = pickerMatches.slice(0, 100)
+  pickerIndex = Math.min(pickerIndex, Math.max(0, pickerMatches.length - 1))
+  paletteList.replaceChildren(
+    ...pickerMatches.map((item, i) => {
+      const li = document.createElement("li")
+      li.textContent = item.label
+      if (i === pickerIndex) li.className = "active"
+      li.onmousedown = (e) => {
+        e.preventDefault()
+        runPicker(item)
+      }
+      return li
+    }),
+  )
+  paletteList.querySelector(".active")?.scrollIntoView({ block: "nearest" })
+}
+
+function showPicker(items: Item[], placeholder: string): void {
+  pickerItems = items
+  paletteInput.placeholder = placeholder
   paletteEl.hidden = false
   paletteInput.value = ""
-  paletteIndex = 0
-  renderPalette()
+  pickerIndex = 0
+  renderPicker()
   paletteInput.focus()
 }
 
-function hidePalette(): void {
+function hidePicker(): void {
   paletteEl.hidden = true
-  view.focus()
+  focused.view.focus()
 }
 
-function runPalette(c: Cmd): void {
-  hidePalette()
-  void Promise.resolve(c.run(view))
+function runPicker(item: Item): void {
+  hidePicker()
+  void Promise.resolve(item.run())
 }
 
 paletteInput.addEventListener("input", () => {
-  paletteIndex = 0
-  renderPalette()
+  pickerIndex = 0
+  renderPicker()
 })
 paletteInput.addEventListener("keydown", (e) => {
-  if (e.key === "Escape") hidePalette()
+  if (e.key === "Escape") hidePicker()
   else if (e.key === "ArrowDown") {
-    paletteIndex = Math.min(paletteIndex + 1, paletteMatches.length - 1)
-    renderPalette()
+    pickerIndex = Math.min(pickerIndex + 1, pickerMatches.length - 1)
+    renderPicker()
     e.preventDefault()
   } else if (e.key === "ArrowUp") {
-    paletteIndex = Math.max(paletteIndex - 1, 0)
-    renderPalette()
+    pickerIndex = Math.max(pickerIndex - 1, 0)
+    renderPicker()
     e.preventDefault()
   } else if (e.key === "Enter") {
-    runPalette(paletteMatches[paletteIndex])
+    runPicker(pickerMatches[pickerIndex])
     e.preventDefault()
   }
 })
@@ -316,5 +682,22 @@ paletteInput.addEventListener("blur", () => {
   paletteEl.hidden = true
 })
 
-// Exposed so tests and the palette can drive the editor.
-;(window as unknown as { editorView: EditorView }).editorView = view
+// ---- Start -----------------------------------------------------------------------
+const firstGroup = createGroup(0, makeBuffer(null, ""))
+setFocused(firstGroup)
+firstGroup.view.focus()
+
+// Exposed so tests can inspect the editor.
+;(window as unknown as { __editor: unknown }).__editor = {
+  summary: () => ({
+    focused: groups.indexOf(focused),
+    groups: groups.map((g) => ({
+      tabs: g.buffers.map((b) => baseName(b.path) + (b.dirty ? "*" : "")),
+      active: baseName(g.active.path),
+      doc: g.view.state.doc.toString(),
+      head: g.view.state.selection.main.head,
+      ranges: g.view.state.selection.ranges.length,
+    })),
+  }),
+  view: () => focused.view,
+}
