@@ -36,3 +36,18 @@ that folder's icon (and for everything below it) in tabs and in the ^p list.
 `~/.config/dev.rsa17826.void-editor/settings.json` and `<workspace>/.void/settings.json` (strict JSON, the workspace one wins):
     { "files.exclude": { "**/*.pyc": true, "**/.git": false } }
 Same globs as VS Code (`**`, `*`, `?`, `{a,b}`). Read on every ^p. Alt + wheel scrolls 4x faster.
+
+## auto-regex and formatters
+Rules go in comments of the file you edit (`# @name`, `# @regex`, `# @replace`, `# @flags`, `# @full`, `# @untilfail`, `# @file`,
+`# @js` ... `# @endjs`, `# @info/@warn/@error` + `@errgroup`, `# @endregex`), in `<workspace>/replace.regex`, and in
+`~/.config/dev.rsa17826.void-editor/replace.regex` (read fresh every time). They are applied on save and by the format key;
+`@info/@warn/@error` rules show as squiggles and gutter markers while you type. Not ported: @js shadow-file language features,
+prettier for @js blocks, `@` completion, folding, and the TextMate grammar for rule files.
+
+settings.json (global or `<workspace>/.void/settings.json`):
+    {
+      "formatters": { "py": ["autoregex", "ruff", "pybrace"], "*": ["autoregex"] },
+      "formatterDefs": { "ruff": { "program": "ruff", "args": ["format", "--stdin-filename", "{file}", "-"] } },
+      "autoregex.onSave": true
+    }
+Alt+Shift+G runs the steps for the file's extension in the listed order. Steps are "autoregex", "pybrace", or a key of formatterDefs.

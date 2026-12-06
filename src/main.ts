@@ -43,7 +43,9 @@ import { cursorsAtLineEnds, deleteLines } from "./lines.ts"
 import { fileIconUrl, folderIconUrlFor, iconImg, initIconTheme, loadFolderIcons } from "./icons.ts"
 import { makeExcluder, prunableNames } from "./glob.ts"
 import { loadSettings } from "./settings.ts"
-import { formatText } from "./formatters.ts"
+import { runFormatters } from "./format.ts"
+import { runAutoRegex } from "./autoregex-io.ts"
+import { linter, lintGutter } from "@codemirror/lint"
 import { voidTheme } from "./theme.ts"
 import { formatPython, pybraceExtension, pybraceField } from "./pybrace.ts"
 import {
@@ -222,6 +224,15 @@ function makeState(doc: string, path: string | null): EditorState {
       keymap.of([indentWithTab, ...searchKeymap, ...historyKeymap, ...defaultKeymap]),
       voidTheme,
       languageSlot.of(languageFor(path)),
+      lintGutter(),
+      linter(
+        async (view) => {
+          const res = await runAutoRegex(view.state.doc.toString(), groupOfView(view).active.path, workspace, true)
+          reportRuleErrors(res.errors)
+          return res.diagnostics.map((d) => ({ from: d.from, to: d.to, severity: d.severity, message: d.message }))
+        },
+        { delay: 300 },
+      ),
       EditorView.domEventHandlers({
         focus: (_e, v) => {
           setFocused(groupOfView(v))
@@ -490,7 +501,16 @@ async function saveFile(forceAs = false): Promise<void> {
     if (chosen === null) return
     path = chosen
   }
-  await invoke("write_text", { path, contents: g.view.state.doc.toString() })
+  let contents = g.view.state.doc.toString()
+  if ((await loadSettings(workspace))["autoregex.onSave"]) {
+    const res = await runAutoRegex(contents, path, workspace, false)
+    reportRuleErrors(res.errors)
+    if (res.text !== contents) {
+      replaceChanged(g.view, contents, res.text)
+      contents = res.text
+    }
+  }
+  await invoke("write_text", { path, contents })
   const oldKey = buf.key
   for (const og of groups) {
     for (const b of og.buffers) {
@@ -546,12 +566,8 @@ function cycle(dir: 1 | -1): void {
   activate(g, g.buffers[(i + dir + g.buffers.length) % g.buffers.length])
 }
 
-async function formatDocument(): Promise<void> {
-  const g = focused
-  const before = g.view.state.doc.toString()
-  const after = await formatText(before, g.active.path ?? "untitled.py")
-  if (after === before) return
-  // Replace only the part that changed so cursors and scroll position stay put.
+/** Replace `before` with `after` in the view, touching only the part that changed so cursors stay put. */
+function replaceChanged(view: EditorView, before: string, after: string): void {
   let start = 0
   while (start < before.length && start < after.length && before[start] === after[start]) start++
   let endB = before.length
@@ -560,10 +576,28 @@ async function formatDocument(): Promise<void> {
     endB--
     endA--
   }
-  g.view.dispatch({
+  view.dispatch({
     changes: { from: start, to: endB, insert: after.slice(start, endA) },
     userEvent: "input.format",
   })
+}
+
+function reportRuleErrors(errors: string[]): void {
+  if (errors.length) showErrorToUser(errors.map((e) => e.replaceAll("\n", " ")).join("  |  "))
+}
+
+/** Alt+Shift+G: every formatter configured for this file type, in the configured order. */
+async function formatDocument(): Promise<void> {
+  const g = focused
+  const path = g.active.path ?? "untitled.py"
+  const before = g.view.state.doc.toString()
+  const settings = await loadSettings(workspace)
+  const after = await runFormatters(before, path, settings, async (t) => {
+    const res = await runAutoRegex(t, g.active.path, workspace, false)
+    reportRuleErrors(res.errors)
+    return res.text
+  })
+  if (after !== before) replaceChanged(g.view, before, after)
 }
 
 // ---- Quick open ----------------------------------------------------------------

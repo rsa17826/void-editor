@@ -57,3 +57,12 @@ body {
 .tab { align-items: center; }
 #palette li { display: flex; align-items: center; gap: 6px; }
 #palette ul { scroll-behavior: auto; }
+
+.cm-tooltip { background: #0f0c1e; color: #e2d8ff; border: 1px solid #2e2045; }
+.cm-diagnostic { padding: 2px 6px; }
+.cm-diagnostic-warning { border-left-color: #ffcc00; }
+.cm-diagnostic-error { border-left-color: #ff4d9f; }
+.cm-diagnostic-info { border-left-color: #50c8ff; }
+.cm-lintRange-warning { background-image: none; text-decoration: underline wavy #ffcc00; }
+.cm-lintRange-error { background-image: none; text-decoration: underline wavy #ff4d9f; }
+.cm-lintRange-info { background-image: none; text-decoration: underline wavy #50c8ff; }
