@@ -1,0 +1,46 @@
+{
+  "iconDefinitions": {
+    "file": {
+      "iconPath": "./svg/file.svg"
+    },
+    "py": {
+      "iconPath": "./svg/py.svg"
+    },
+    "js": {
+      "iconPath": "./svg/js.svg"
+    },
+    "ts": {
+      "iconPath": "./svg/ts.svg"
+    },
+    "json": {
+      "iconPath": "./svg/json.svg"
+    },
+    "md": {
+      "iconPath": "./svg/md.svg"
+    },
+    "rs": {
+      "iconPath": "./svg/rs.svg"
+    },
+    "html": {
+      "iconPath": "./svg/html.svg"
+    },
+    "css": {
+      "iconPath": "./svg/css.svg"
+    }
+  },
+  "file": "file",
+  "fileExtensions": {
+    "py": "py",
+    "pyi": "py",
+    "js": "js",
+    "mjs": "js",
+    "ts": "ts",
+    "tsx": "ts",
+    "json": "json",
+    "md": "md",
+    "rs": "rs",
+    "html": "html",
+    "css": "css"
+  },
+  "fileNames": {}
+}

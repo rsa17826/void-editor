@@ -52,3 +52,8 @@ body {
 #palette ul { margin: 0; padding: 0; list-style: none; max-height: 300px; overflow: auto; }
 #palette li { padding: 2px 8px; cursor: pointer; }
 #palette li.active { background: #3d2868; }
+
+.icon { width: 16px; height: 16px; flex: none; align-self: center; }
+.tab { align-items: center; }
+#palette li { display: flex; align-items: center; gap: 6px; }
+#palette ul { scroll-behavior: auto; }

@@ -40,6 +40,9 @@ import { python } from "@codemirror/lang-python"
 import { invoke } from "@tauri-apps/api/core"
 import { ask, open, save } from "@tauri-apps/plugin-dialog"
 import { cursorsAtLineEnds, deleteLines } from "./lines.ts"
+import { fileIconUrl, folderIconUrlFor, iconImg, initIconTheme, loadFolderIcons } from "./icons.ts"
+import { makeExcluder, prunableNames } from "./glob.ts"
+import { loadSettings } from "./settings.ts"
 import { formatText } from "./formatters.ts"
 import { voidTheme } from "./theme.ts"
 import { formatPython, pybraceExtension, pybraceField } from "./pybrace.ts"
@@ -127,6 +130,7 @@ function toggleSearch(flag: "caseSensitive" | "regexp" | "wholeWord") {
 interface Item {
   label: string
   run: () => unknown
+  path?: string // absolute path, for file icons
 }
 
 const run = (fn: () => unknown) => () => (void fn(), true)
@@ -275,6 +279,17 @@ function refreshStatus(state: EditorState): void {
   }`
 }
 
+/** Folder icon (if the folder has a .foldericon.png) followed by the file type icon. */
+function fileIcons(path: string | null): HTMLImageElement[] {
+  if (path === null) return []
+  const out: HTMLImageElement[] = []
+  const folder = folderIconUrlFor(path)
+  if (folder) out.push(iconImg(folder))
+  const file = fileIconUrl(baseName(path))
+  if (file) out.push(iconImg(file))
+  return out
+}
+
 function renderTabs(g: Group): void {
   g.tabsEl.replaceChildren(
     ...g.buffers.map((b) => {
@@ -283,6 +298,7 @@ function renderTabs(g: Group): void {
       tab.title = b.path ?? "untitled"
       const label = document.createElement("span")
       label.textContent = `${b.dirty ? "● " : ""}${baseName(b.path)}`
+      const icons = fileIcons(b.path)
       const close = document.createElement("span")
       close.className = "tab-close"
       close.textContent = "×"
@@ -300,7 +316,7 @@ function renderTabs(g: Group): void {
           activate(g, b)
         }
       }
-      tab.append(label, close)
+      tab.append(...icons, label, close)
       return tab
     }),
   )
@@ -330,17 +346,18 @@ function activateBuffer(buf: Buffer): void {
   activate(g, buf)
 }
 
-// Wheel scrolling moves exactly by the wheel delta: no smooth or kinetic scrolling.
-function disableSmoothScroll(view: EditorView): void {
-  const sc = view.scrollDOM
-  sc.addEventListener(
+// Wheel scrolling moves exactly by the wheel delta (no smooth or kinetic scrolling);
+// holding Alt makes it 4x faster.
+function exactWheel(el: HTMLElement, lineHeight: number): void {
+  el.addEventListener(
     "wheel",
     (e) => {
       if (e.ctrlKey) return
       e.preventDefault()
-      const unit = e.deltaMode === 1 ? view.defaultLineHeight : e.deltaMode === 2 ? sc.clientHeight : 1
-      sc.scrollTop += e.deltaY * unit
-      sc.scrollLeft += e.deltaX * unit
+      const unit = e.deltaMode === 1 ? lineHeight : e.deltaMode === 2 ? el.clientHeight : 1
+      const speed = e.altKey ? 4 : 1
+      el.scrollTop += e.deltaY * unit * speed
+      el.scrollLeft += e.deltaX * unit * speed
     },
     { passive: false },
   )
@@ -356,7 +373,7 @@ function createGroup(index: number, buf: Buffer): Group {
   el.append(tabsEl, editorEl)
   editorsEl.insertBefore(el, editorsEl.children[index] ?? null)
   const view = new EditorView({ parent: editorEl, state: buf.state })
-  disableSmoothScroll(view)
+  exactWheel(view.scrollDOM, view.defaultLineHeight)
   const g: Group = { buffers: [buf], active: buf, view, el, tabsEl }
   groups.splice(index, 0, g)
   renderTabs(g)
@@ -559,15 +576,23 @@ async function workspaceItems(): Promise<Item[]> {
     items.push({
       label: `${b.dirty ? "● " : ""}${b.path ? relative(b.path) : "untitled.py"}`,
       run: () => activateBuffer(b),
+      path: b.path ?? undefined,
     })
   }
   if (workspace === null) return items
   const root = workspace
-  const files = await invoke<string[]>("list_files", { root })
+  // Settings are read every time, so edits to files.exclude apply on the next ^p.
+  const settings = await loadSettings(root)
+  const exclude = settings["files.exclude"]
+  const files = await invoke<string[]>("list_files", { root, skip: prunableNames(exclude) })
+  await loadFolderIcons(root, files)
+  groups.forEach(renderTabs)
+  const excluded = makeExcluder(exclude)
   const openPaths = new Set(allBuffers().map((b) => b.path))
   for (const rel of files) {
     const abs = `${root}/${rel}`
-    if (!openPaths.has(abs)) items.push({ label: rel, run: () => openPath(abs) })
+    if (baseName(rel) === ".foldericon.png" || excluded(rel) || openPaths.has(abs)) continue
+    items.push({ label: rel, run: () => openPath(abs), path: abs })
   }
   return items
 }
@@ -627,7 +652,7 @@ function renderPicker(): void {
   paletteList.replaceChildren(
     ...pickerMatches.map((item, i) => {
       const li = document.createElement("li")
-      li.textContent = item.label
+      li.append(...fileIcons(item.path ?? null), item.label)
       if (i === pickerIndex) li.className = "active"
       li.onmousedown = (e) => {
         e.preventDefault()
@@ -638,6 +663,7 @@ function renderPicker(): void {
   )
   paletteList.querySelector(".active")?.scrollIntoView({ block: "nearest" })
 }
+exactWheel(paletteList, 20)
 
 function showPicker(items: Item[], placeholder: string): void {
   pickerItems = items
@@ -683,6 +709,7 @@ paletteInput.addEventListener("blur", () => {
 })
 
 // ---- Start -----------------------------------------------------------------------
+void initIconTheme().then(() => groups.forEach(renderTabs))
 const firstGroup = createGroup(0, makeBuffer(null, ""))
 setFocused(firstGroup)
 firstGroup.view.focus()

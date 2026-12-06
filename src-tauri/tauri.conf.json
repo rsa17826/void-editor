@@ -10,7 +10,7 @@
     "frontendDist": "../dist"
   },
   "app": {
-    "windows": [{ "title": "Void", "width": 1200, "height": 800 }],
+    "windows": [{ "title": "Void", "width": 1200, "height": 800, "backgroundColor": "#0b0914" }],
     "security": { "csp": null }
   },
   "bundle": {

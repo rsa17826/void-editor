@@ -26,3 +26,13 @@ src-tauri/           Rust shell (read_text / write_text commands, dialog plugin)
 ^\ split right (same file, kept in sync), ^!left / ^!right move the active tab to the split on that side
 (creates a split if there is none, removes a split that becomes empty), !left / !right focus the split on that side,
 +!i cursor at the end of each selected line.
+
+## Icons
+Put the icon theme extension's folder under `public/icons/` (keep its layout) and set `ICON_THEME_PATH` in `src/config.ts`
+to its theme json. A tiny built-in theme is in `public/icons/icon-theme.json`. A `.foldericon.png` in a folder is used as
+that folder's icon (and for everything below it) in tabs and in the ^p list.
+
+## Settings
+`~/.config/dev.rsa17826.void-editor/settings.json` and `<workspace>/.void/settings.json` (strict JSON, the workspace one wins):
+    { "files.exclude": { "**/*.pyc": true, "**/.git": false } }
+Same globs as VS Code (`**`, `*`, `?`, `{a,b}`). Read on every ^p. Alt + wheel scrolls 4x faster.

@@ -10,10 +10,27 @@ fn write_text(path: String, contents: String) -> Result<(), String> {
     std::fs::write(&path, contents).map_err(|e| format!("{path}: {e}"))
 }
 
-/// Every file under `root` (relative paths), skipping build and VCS folders.
+/// Contents of a file, or None when it does not exist.
 #[tauri::command]
-fn list_files(root: String) -> Result<Vec<String>, String> {
-    const SKIP: [&str; 6] = [".git", "node_modules", "target", "dist", "__pycache__", ".venv"];
+fn read_text_if_exists(path: String) -> Result<Option<String>, String> {
+    match std::fs::read_to_string(&path) {
+        Ok(s) => Ok(Some(s)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("{path}: {e}")),
+    }
+}
+
+/// A PNG file as a data: URL.
+#[tauri::command]
+fn read_data_url(path: String) -> Result<String, String> {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    let bytes = std::fs::read(&path).map_err(|e| format!("{path}: {e}"))?;
+    Ok(format!("data:image/png;base64,{}", STANDARD.encode(bytes)))
+}
+
+/// Every file under `root` (relative paths); folders named in `skip` are not entered.
+#[tauri::command]
+fn list_files(root: String, skip: Vec<String>) -> Result<Vec<String>, String> {
     const MAX: usize = 50_000;
     let root_path = std::path::PathBuf::from(&root);
     let mut out = Vec::new();
@@ -28,7 +45,7 @@ fn list_files(root: String) -> Result<Vec<String>, String> {
                 .file_type()
                 .map_err(|e| format!("{}: {e}", path.display()))?;
             if kind.is_dir() {
-                if !SKIP.contains(&name.as_str()) {
+                if !skip.contains(&name) {
                     stack.push(path);
                 }
             } else if kind.is_file() {
@@ -79,7 +96,7 @@ fn run_formatter(program: String, args: Vec<String>, input: String) -> Result<St
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .invoke_handler(tauri::generate_handler![read_text, write_text, run_formatter, list_files])
+        .invoke_handler(tauri::generate_handler![read_text, write_text, run_formatter, list_files, read_text_if_exists, read_data_url])
         .run(tauri::generate_context!())
         .expect("error while running void-editor");
 }
