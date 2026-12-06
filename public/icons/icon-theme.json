@@ -1,6 +1,5 @@
 {
   "iconDefinitions": {
-    "_file": { "iconPath": "./default_file.svg" },
     "_folder": { "iconPath": "./default_folder.svg" },
     "_folder_open": {
       "iconPath": "./default_folder_opened.svg"
@@ -3003,6 +3002,7 @@
     "_f_zip": { "iconPath": "./file_type_zip.svg" },
     "_f_zizmor": { "iconPath": "./file_type_zizmor.svg" },
     "_f_zsh": { "iconPath": "./file_type_zsh.svg" }
+  ,  "_file": { "iconPath": "./default_file.svg" }
   },
   "file": "_file",
   "folder": "_folder",
