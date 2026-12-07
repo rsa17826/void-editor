@@ -174,6 +174,10 @@ export class LspManager {
     return s
   }
 
+  isOpen(path: string): boolean {
+    return this.versions.has(pathToUri(path))
+  }
+
   handles(path: string): boolean {
     return this.defFor(path) !== null
   }

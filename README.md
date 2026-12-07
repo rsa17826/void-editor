@@ -103,3 +103,5 @@ In settings: `"background.image": "/path/bg.png"`, `"background.sticker": "/path
 ## More keys
 
 Ctrl+. opens the language server's code actions for the selection/cursor (quick fixes, refactors); Ctrl+, opens (and creates, if missing) the user `settings.json`, and saving it re-applies background, owoify and language-server settings. Files changed by other programs are reloaded within a second; if you have unsaved edits in that file you are asked first.
+
+Settings files may contain `//` and `/* */` comments and trailing commas. A broken settings file never blocks saving or opening files; the error is shown in the status bar. Code-action commands that the server expects the editor to run itself are handled in `CLIENT_COMMANDS` (`src/main.ts`; currently `json.sort`).

@@ -56,11 +56,41 @@ const BUILT_IN: Settings = {
   "background.dim": 0,
 }
 
+/** JSONC (line and block comments, trailing commas) to plain JSON. */
+export function stripJsonc(text: string): string {
+  let out = ""
+  let i = 0
+  const skipTrivia = (j: number): number => {
+    for (;;) {
+      if (/\s/.test(text[j] ?? "x") && j < text.length) j++
+      else if (text.startsWith("//", j)) j = text.indexOf("\n", j) === -1 ? text.length : text.indexOf("\n", j)
+      else if (text.startsWith("/*", j)) j = text.indexOf("*/", j) === -1 ? text.length : text.indexOf("*/", j) + 2
+      else return j
+    }
+  }
+  while (i < text.length) {
+    const c = text[i]
+    if (c === '"') {
+      let j = i + 1
+      while (j < text.length && text[j] !== '"') j += text[j] === "\\" ? 2 : 1
+      out += text.slice(i, j + 1)
+      i = j + 1
+    } else if (text.startsWith("//", i) || text.startsWith("/*", i)) {
+      i = skipTrivia(i)
+    } else if (c === ",") {
+      const next = skipTrivia(i + 1)
+      if (text[next] === "}" || text[next] === "]") i++ // trailing comma
+      else (out += c, i++)
+    } else (out += c, i++)
+  }
+  return out
+}
+
 async function readJson(path: string): Promise<Partial<Settings> | null> {
   const text = await invoke<string | null>("read_text_if_exists", { path })
   if (text === null) return null
   try {
-    return JSON.parse(text)
+    return JSON.parse(stripJsonc(text))
   } catch (e) {
     throw new Error(`${path}: ${(e as Error).message}`)
   }

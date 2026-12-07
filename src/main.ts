@@ -533,7 +533,24 @@ async function codeActions(): Promise<void> {
   )
 }
 
+/**
+ * Commands the *client* has to carry out: the server offers them in code actions but does not implement
+ * workspace/executeCommand for them (the VS Code extension does it, so we do too).
+ */
+const CLIENT_COMMANDS: Record<string, (path: string) => Promise<void>> = {
+  // vscode-json-languageserver "Sort JSON": ask it for the sorted text as edits, then apply them.
+  "json.sort": async (path) => {
+    const edits = await lsp.call("json/sort", path, lspRoot(path), {
+      uri: pathToUri(path),
+      options: { tabSize: 2, insertSpaces: true },
+    })
+    await applyWorkspaceEdit({ changes: { [pathToUri(path)]: edits } })
+  },
+}
+
 async function execServerCommand(path: string, cmd: { command: string; arguments?: unknown[] }): Promise<void> {
+  const clientSide = CLIENT_COMMANDS[cmd.command]
+  if (clientSide) return clientSide(path)
   await lsp.call("workspace/executeCommand", path, lspRoot(path), { command: cmd.command, arguments: cmd.arguments })
 }
 
@@ -1047,7 +1064,14 @@ async function saveFile(forceAs = false): Promise<void> {
     path = chosen
   }
   let contents = g.view.state.doc.toString()
-  if ((await loadSettings(workspace))["autoregex.onSave"]) {
+  // A broken settings file must never stop you saving (it may be the very file you are fixing).
+  let autoRegexOnSave = false
+  try {
+    autoRegexOnSave = (await loadSettings(workspace))["autoregex.onSave"]
+  } catch (e) {
+    showErrorToUser(`${(e as Error).message} (saved without auto-regex)`)
+  }
+  if (autoRegexOnSave) {
     const res = await runAutoRegex(contents, path, workspace, false)
     reportRuleErrors(res.errors)
     if (res.text !== contents) {
@@ -1191,6 +1215,13 @@ async function applySettings(): Promise<void> {
   const settings = await loadSettings(workspace)
   await applyBackground(settings)
   lsp.configure(settings.lsp)
+  // Files opened before their language server was configured (e.g. while the settings were broken).
+  for (const b of allBuffers()) {
+    if (b.path !== null && lsp.handles(b.path) && !lsp.isOpen(b.path)) {
+      const shown = groups.find((g) => g.active.key === b.key)
+      lsp.open(b.path, lspRoot(b.path), (shown ? shown.view.state : b.state).doc.toString())
+    }
+  }
   setOwoEnabled(settings["owoify.enabled"])
   refreshAllViews()
 }
@@ -1440,11 +1471,13 @@ async function startup(): Promise<void> {
   const dirs = paths.filter((p) => p.is_dir)
   if (dirs.length > 1) showErrorToUser(`Only one folder can be opened; ignoring ${dirs.slice(1).map((d) => d.path).join(", ")}`)
   if (dirs.length > 0) workspace = dirs[0].path
-  const settings = await loadSettings(workspace)
-  if (workspace !== null) await listWorkspaceFiles(workspace)
-  await applyBackground(settings)
-  lsp.configure(settings.lsp)
-  setOwoEnabled(settings["owoify.enabled"])
+  try {
+    await applySettings()
+    if (workspace !== null) await listWorkspaceFiles(workspace)
+  } catch (e) {
+    // A broken settings file must not stop the editor from opening what you asked for (you may be here to fix it).
+    showErrorToUser((e as Error).message)
+  }
   await loadTextReplace()
   for (const p of paths.filter((p) => !p.is_dir)) await openPath(p.path)
   setFocused(focused)
