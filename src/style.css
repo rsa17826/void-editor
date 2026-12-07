@@ -72,3 +72,16 @@ body {
 .hover-info { max-width: 560px; max-height: 320px; overflow: auto; padding: 4px 8px; }
 .hover-info pre { margin: 2px 0; font-family: inherit; white-space: pre-wrap; color: #50c8ff; }
 .hover-info .hover-text { white-space: pre-wrap; color: #bdb0e0; margin: 2px 0; }
+
+#terminal-panel { height: 35%; min-height: 80px; display: flex; border-top: 1px solid var(--border); background: var(--bg); }
+#terminal-panel[hidden] { display: none; }
+.term-pane { flex: 1 1 0; min-width: 0; padding: 2px 0 0 4px; overflow: hidden; }
+.term-pane + .term-pane { border-left: 1px solid var(--border); }
+.tok-function, .tok-method { color: #7c9fff; }
+.tok-variable { color: #8ff0c0; }
+.tok-parameter { color: #ffa8d0; font-style: italic; }
+.tok-class, .tok-struct, .tok-interface, .tok-type, .tok-typeParameter, .tok-enum { color: #e840ff; }
+.tok-property, .tok-field { color: #50c8ff; }
+.tok-namespace { color: #ffcc00; }
+.tok-enumMember, .tok-constant { color: #ffb86c; }
+.lsp-unused { opacity: 0.45; }

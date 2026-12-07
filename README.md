@@ -78,3 +78,11 @@ Add another entry (e.g. `rust-analyzer`) to get the same features for other lang
 Ctrl+N new file. Ctrl+U / Ctrl+Shift+U (and the BrowserBack/BrowserForward keys, XF86Back/Forward) move through the cross-file cursor history. Mouse back/forward buttons (or the Navigate Back/Forward commands) walk a cursor history shared by all files; Alt+Up/Down move lines, Shift+Alt+Up/Down duplicate them.
 
 Also: hover shows token info, F2 renames the token under the cursor (edits open as unsaved buffers), autocomplete pops up while typing (Enter/Tab accepts), F12 on a definition shows its references, and jumps only scroll when the target is outside the middle 66% of the view, then centre it.
+
+## Terminal
+
+Ctrl+` shows/hides a terminal panel at the bottom (the shells keep running while hidden). Ctrl+\ while a terminal is focused splits it; the command palette has "Terminal: New" and "Terminal: Kill" (kills the focused terminal; the panel closes with the last one). Terminals start in the open folder using `$SHELL`. Ctrl+P and Ctrl+Shift+P work from inside a terminal.
+
+## Semantic colours
+
+With a language server, functions, variables, parameters, classes/types, properties and namespaces get distinct colours (`.tok-*` in `src/style.css`), and code the server reports as unused (diagnostic tag "unnecessary", or "declared and not used") is dimmed (`.lsp-unused`).

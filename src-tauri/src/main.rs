@@ -190,11 +190,110 @@ fn lsp_send(servers: tauri::State<LspServers>, id: String, message: String) -> R
         .map_err(|e| format!("{id}: {e}"))
 }
 
+// ---- Terminals (PTY) ---------------------------------------------------------------
+struct PtySession {
+    master: Box<dyn portable_pty::MasterPty + Send>,
+    writer: Box<dyn std::io::Write + Send>,
+    child: Box<dyn portable_pty::Child + Send + Sync>,
+}
+
+struct Ptys(std::sync::Mutex<std::collections::HashMap<String, PtySession>>);
+
+#[derive(Clone, serde::Serialize)]
+struct PtyData {
+    id: String,
+    /// base64 of the raw bytes, so multi-byte characters split across reads survive.
+    data: String,
+}
+
+#[derive(Clone, serde::Serialize)]
+struct PtyExit {
+    id: String,
+}
+
+#[tauri::command]
+fn pty_open(
+    app: tauri::AppHandle,
+    ptys: tauri::State<Ptys>,
+    id: String,
+    cwd: String,
+    rows: u16,
+    cols: u16,
+) -> Result<(), String> {
+    use base64::Engine;
+    use portable_pty::{native_pty_system, CommandBuilder, PtySize};
+    use std::io::Read;
+    use tauri::Emitter;
+
+    let pair = native_pty_system()
+        .openpty(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 })
+        .map_err(|e| e.to_string())?;
+    let shell = std::env::var("SHELL").map_err(|_| "SHELL is not set".to_string())?;
+    let mut cmd = CommandBuilder::new(shell);
+    cmd.env("TERM", "xterm-256color");
+    if !cwd.is_empty() {
+        cmd.cwd(cwd);
+    }
+    let child = pair.slave.spawn_command(cmd).map_err(|e| e.to_string())?;
+    drop(pair.slave);
+    let mut reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
+    let writer = pair.master.take_writer().map_err(|e| e.to_string())?;
+    ptys.0
+        .lock()
+        .unwrap()
+        .insert(id.clone(), PtySession { master: pair.master, writer, child });
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 8192];
+        loop {
+            match reader.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    let data = base64::engine::general_purpose::STANDARD.encode(&buf[..n]);
+                    let _ = app.emit("pty-data", PtyData { id: id.clone(), data });
+                }
+            }
+        }
+        let _ = app.emit("pty-exit", PtyExit { id });
+    });
+    Ok(())
+}
+
+#[tauri::command]
+fn pty_write(ptys: tauri::State<Ptys>, id: String, data: String) -> Result<(), String> {
+    use std::io::Write;
+    let mut map = ptys.0.lock().unwrap();
+    let s = map.get_mut(&id).ok_or(format!("terminal {id} is not running"))?;
+    s.writer.write_all(data.as_bytes()).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn pty_resize(ptys: tauri::State<Ptys>, id: String, rows: u16, cols: u16) -> Result<(), String> {
+    let map = ptys.0.lock().unwrap();
+    let s = map.get(&id).ok_or(format!("terminal {id} is not running"))?;
+    s.master
+        .resize(portable_pty::PtySize { rows, cols, pixel_width: 0, pixel_height: 0 })
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn pty_kill(ptys: tauri::State<Ptys>, id: String) -> Result<(), String> {
+    let mut s = ptys
+        .0
+        .lock()
+        .unwrap()
+        .remove(&id)
+        .ok_or(format!("terminal {id} is not running"))?;
+    // The shell may already have exited (that is why we are cleaning up); killing it again is harmless.
+    let _ = s.child.kill();
+    Ok(())
+}
+
 fn main() {
     tauri::Builder::default()
         .manage(LspServers(Default::default()))
+        .manage(Ptys(Default::default()))
         .plugin(tauri_plugin_dialog::init())
-        .invoke_handler(tauri::generate_handler![read_text, write_text, run_formatter, list_files, launch_paths, read_text_if_exists, read_data_url, lsp_start, lsp_send])
+        .invoke_handler(tauri::generate_handler![read_text, write_text, run_formatter, list_files, launch_paths, read_text_if_exists, read_data_url, lsp_start, lsp_send, pty_open, pty_write, pty_resize, pty_kill])
         .run(tauri::generate_context!())
         .expect("error while running void-editor");
 }

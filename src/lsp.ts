@@ -15,6 +15,8 @@ export interface LspDiagnostic {
   severity?: 1 | 2 | 3 | 4
   message: string
   source?: string
+  /** 1 = unnecessary (unused code), 2 = deprecated */
+  tags?: number[]
 }
 export interface LspLocation {
   path: string
@@ -36,6 +38,7 @@ class Server {
   private nextId = 1
   private pending = new Map<number, Pending>()
   ready: Promise<void>
+  legend: { tokenTypes: string[]; tokenModifiers: string[] } | null = null
   /** uri -> latest diagnostics and the document version they were computed for */
   diagnostics = new Map<string, { version: number | undefined; items: LspDiagnostic[] }>()
 
@@ -50,7 +53,7 @@ class Server {
 
   private async init(root: string): Promise<void> {
     await invoke("lsp_start", { id: this.id, program: this.def.command, args: this.def.args, cwd: root })
-    await this.request("initialize", {
+    const init = await this.request("initialize", {
       processId: null,
       rootUri: pathToUri(root),
       workspaceFolders: [{ uri: pathToUri(root), name: root.split("/").pop() }],
@@ -58,7 +61,17 @@ class Server {
         workspace: { workspaceEdit: { documentChanges: false } },
         textDocument: {
           synchronization: { didSave: true },
-          publishDiagnostics: { versionSupport: true },
+          publishDiagnostics: { versionSupport: true, tagSupport: { valueSet: [1, 2] } },
+          semanticTokens: {
+            requests: { full: true },
+            tokenTypes: [
+              "namespace", "type", "class", "enum", "interface", "struct", "typeParameter", "parameter", "variable",
+              "property", "enumMember", "event", "function", "method", "macro", "keyword", "modifier", "comment",
+              "string", "number", "regexp", "operator", "decorator",
+            ],
+            tokenModifiers: ["declaration", "definition", "readonly", "static", "deprecated", "modification"],
+            formats: ["relative"],
+          },
           definition: { linkSupport: false },
           references: {},
           hover: { contentFormat: ["markdown", "plaintext"] },
@@ -67,6 +80,7 @@ class Server {
         },
       },
     }, true)
+    this.legend = init.capabilities.semanticTokensProvider?.legend ?? null
     this.notify("initialized", {})
   }
 
@@ -189,6 +203,31 @@ export class LspManager {
     if (!d) return []
     if (d.version !== undefined && d.version !== this.versions.get(uri)) return null
     return d.items
+  }
+
+  currentVersion(path: string): number | undefined {
+    return this.versions.get(pathToUri(path))
+  }
+
+  /** Decoded semantic tokens of the whole file, or null when the server has none. */
+  async semanticTokens(path: string, root: string) {
+    const s = this.serverFor(path, root)
+    if (!s) return null
+    await s.ready
+    if (!s.legend) return null
+    const version = this.versions.get(pathToUri(path))
+    const res = await s.request("textDocument/semanticTokens/full", { textDocument: { uri: pathToUri(path) } })
+    if (res === null) return null
+    const out: { line: number; start: number; length: number; type: string }[] = []
+    let line = 0
+    let start = 0
+    const d: number[] = res.data
+    for (let i = 0; i < d.length; i += 5) {
+      line += d[i]
+      start = d[i] === 0 ? start + d[i + 1] : d[i + 1]
+      out.push({ line, start, length: d[i + 2], type: s.legend.tokenTypes[d[i + 3]] })
+    }
+    return { version, tokens: out }
   }
 
   /** Any request on the server that handles `path`. */

@@ -1,6 +1,8 @@
 import "./style.css"
 import { Annotation, Compartment, EditorSelection, EditorState, Prec, Transaction } from "@codemirror/state"
 import {
+  Decoration,
+  type DecorationSet,
   EditorView,
   type ViewUpdate,
   drawSelection,
@@ -55,6 +57,8 @@ import { forceLinting, linter, lintGutter } from "@codemirror/lint"
 import { go } from "@codemirror/lang-go"
 import { acceptCompletion, autocompletion, type Completion, type CompletionContext } from "@codemirror/autocomplete"
 import { hoverTooltip } from "@codemirror/view"
+import { StateEffect, StateField } from "@codemirror/state"
+import { configureTerminals, killTerminal, newTerminal, terminalHasFocus, toggleTerminal } from "./terminal.ts"
 import { LspManager, pathToUri, uriToPath, type LspLocation } from "./lsp.ts"
 import { voidTheme } from "./theme.ts"
 import { formatPython, pybraceExtension, pybraceField } from "./pybrace.ts"
@@ -125,8 +129,76 @@ function languageFor(path: string | null) {
 const lsp = new LspManager()
 const lspRoot = (path: string) => workspace ?? path.slice(0, path.lastIndexOf("/"))
 
+// Semantic colouring (function / variable / class ...) and dimmed unused code, both from the language server.
+interface LspDecos {
+  sem: DecorationSet
+  dim: DecorationSet
+}
+const setSemantic = StateEffect.define<DecorationSet>()
+const setDim = StateEffect.define<DecorationSet>()
+const lspDecoField = StateField.define<LspDecos>({
+  create: () => ({ sem: Decoration.none, dim: Decoration.none }),
+  update(v, tr) {
+    let { sem, dim } = v
+    if (tr.docChanged) {
+      sem = sem.map(tr.changes)
+      dim = dim.map(tr.changes)
+    }
+    for (const e of tr.effects) {
+      if (e.is(setSemantic)) sem = e.value
+      else if (e.is(setDim)) dim = e.value
+    }
+    return { sem, dim }
+  },
+  provide: (f) => [EditorView.decorations.from(f, (v) => v.sem), EditorView.decorations.from(f, (v) => v.dim)],
+})
+
+const isUnused = (d: { tags?: number[]; message: string }) =>
+  d.tags?.includes(1) || /declared and not used|imported and not used/.test(d.message)
+
+function applyUnused(path: string): void {
+  const items = lsp.diagnosticsFor(path, lspRoot(path))
+  if (items === null) return // stale; the next publish brings fresh ones
+  for (const g of groups) {
+    if (g.active.path !== path) continue
+    const doc = g.view.state.doc
+    const marks = items
+      .filter(isUnused)
+      .map((d) =>
+        Decoration.mark({ class: "lsp-unused" }).range(
+          doc.line(d.range.start.line + 1).from + d.range.start.character,
+          doc.line(d.range.end.line + 1).from + d.range.end.character,
+        ),
+      )
+    g.view.dispatch({ effects: setDim.of(Decoration.set(marks, true)) })
+  }
+}
+
+const semanticTimers = new Map<string, number>()
+function scheduleSemantic(path: string): void {
+  clearTimeout(semanticTimers.get(path))
+  semanticTimers.set(
+    path,
+    window.setTimeout(async () => {
+      const res = await lsp.semanticTokens(path, lspRoot(path))
+      if (res === null || res.version !== lsp.currentVersion(path)) return
+      for (const g of groups) {
+        if (g.active.path !== path) continue
+        const doc = g.view.state.doc
+        const marks = res.tokens.map((t) => {
+          const from = doc.line(t.line + 1).from + t.start
+          return Decoration.mark({ class: `tok-${t.type}` }).range(from, from + t.length)
+        })
+        g.view.dispatch({ effects: setSemantic.of(Decoration.set(marks, true)) })
+      }
+    }, 250),
+  )
+}
+
 lsp.onDiagnostics = (path) => {
   for (const g of groups) if (g.active.path === path) forceLinting(g.view)
+  applyUnused(path)
+  scheduleSemantic(path)
 }
 
 function lspPosition(view: EditorView) {
@@ -216,6 +288,22 @@ async function navGo(delta: -1 | 1): Promise<void> {
     navigating = false
   }
 }
+
+configureTerminals(
+  () => workspace ?? "",
+  () => focused.view.focus(),
+)
+window.addEventListener(
+  "keydown",
+  (e) => {
+    if (!e.ctrlKey || e.altKey) return
+    const stop = () => (e.preventDefault(), e.stopPropagation())
+    if (e.code === "Backquote") (stop(), void toggleTerminal())
+    else if (e.code === "Backslash" && terminalHasFocus()) (stop(), void newTerminal())
+    else if (e.code === "KeyP" && terminalHasFocus()) (stop(), e.shiftKey ? showPicker(commands, "Type a command") : void quickOpen())
+  },
+  true,
+)
 
 // Browser back / forward keys (XF86Back / XF86Forward, evdev 158 / 159) and their legacy key codes.
 window.addEventListener(
@@ -480,6 +568,9 @@ const commands: Item[] = [
   { label: "View: Focus Left Split", run: () => focusGroup(-1) },
   { label: "View: Focus Right Split", run: () => focusGroup(1) },
   { label: "Owoify: Toggle", run: toggleOwo },
+  { label: "Terminal: Toggle (Ctrl+`)", run: toggleTerminal },
+  { label: "Terminal: New", run: newTerminal },
+  { label: "Terminal: Kill", run: killTerminal },
   { label: "New File (Ctrl+N)", run: newFile },
   { label: "Navigate Back", run: () => navGo(-1) },
   { label: "Navigate Forward", run: () => navGo(1) },
@@ -525,6 +616,7 @@ function makeState(doc: string, path: string | null): EditorState {
       voidTheme,
       languageSlot.of(languageFor(path)),
       lintGutter(),
+      lspDecoField,
       textReplaceExtension,
       owoExtension,
       linter(
@@ -539,6 +631,7 @@ function makeState(doc: string, path: string | null): EditorState {
             const doc = view.state.doc
             const sev = ["error", "error", "warning", "info", "hint"] as const
             for (const d of items) {
+              if (d.tags?.includes(1) && (d.severity ?? 1) === 4) continue // unused-code hint: shown dimmed, not underlined
               out.push({
                 from: doc.line(d.range.start.line + 1).from + d.range.start.character,
                 to: doc.line(d.range.end.line + 1).from + d.range.end.character,
@@ -584,6 +677,7 @@ function onUpdate(u: ViewUpdate): void {
     const buf = g.active
     if (buf.path !== null && lsp.handles(buf.path) && !u.transactions.some((t) => t.annotation(synced))) {
       lsp.change(buf.path, lspRoot(buf.path), u.state.doc.toString())
+      scheduleSemantic(buf.path)
     }
     // Keep every other view of the same file identical.
     if (!u.transactions.some((t) => t.annotation(synced))) {
@@ -846,6 +940,7 @@ async function openFolder(): Promise<void> {
   const dir = await open({ multiple: false, directory: true })
   if (dir === null) return
   workspace = dir
+  await listWorkspaceFiles(dir)
   lsp.configure((await loadSettings(dir)).lsp)
   setFocused(focused)
   await loadTextReplace()
@@ -1004,6 +1099,15 @@ function toggleOwo(): void {
 }
 
 // ---- Quick open ----------------------------------------------------------------
+/** Lists the workspace (settings are read every time, so files.exclude edits apply at once) and loads its folder icons. */
+async function listWorkspaceFiles(root: string): Promise<{ files: string[]; exclude: Record<string, boolean> }> {
+  const exclude = (await loadSettings(root))["files.exclude"]
+  const files = await invoke<string[]>("list_files", { root, skip: prunableNames(exclude) })
+  await loadFolderIcons(root, files)
+  groups.forEach(renderTabs)
+  return { files, exclude }
+}
+
 async function workspaceItems(): Promise<Item[]> {
   const seen = new Set<string>()
   const items: Item[] = []
@@ -1018,12 +1122,7 @@ async function workspaceItems(): Promise<Item[]> {
   }
   if (workspace === null) return items
   const root = workspace
-  // Settings are read every time, so edits to files.exclude apply on the next ^p.
-  const settings = await loadSettings(root)
-  const exclude = settings["files.exclude"]
-  const files = await invoke<string[]>("list_files", { root, skip: prunableNames(exclude) })
-  await loadFolderIcons(root, files)
-  groups.forEach(renderTabs)
+  const { files, exclude } = await listWorkspaceFiles(root)
   const excluded = makeExcluder(exclude)
   const openPaths = new Set(allBuffers().map((b) => b.path))
   for (const rel of files) {
@@ -1181,6 +1280,7 @@ async function startup(): Promise<void> {
   if (dirs.length > 1) showErrorToUser(`Only one folder can be opened; ignoring ${dirs.slice(1).map((d) => d.path).join(", ")}`)
   if (dirs.length > 0) workspace = dirs[0].path
   const settings = await loadSettings(workspace)
+  if (workspace !== null) await listWorkspaceFiles(workspace)
   lsp.configure(settings.lsp)
   setOwoEnabled(settings["owoify.enabled"])
   await loadTextReplace()

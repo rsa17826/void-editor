@@ -1,0 +1,117 @@
+import { Terminal } from "@xterm/xterm"
+import { FitAddon } from "@xterm/addon-fit"
+import "@xterm/xterm/css/xterm.css"
+import { invoke } from "@tauri-apps/api/core"
+import { listen } from "@tauri-apps/api/event"
+
+interface Pane {
+  id: string
+  term: Terminal
+  fit: FitAddon
+  el: HTMLElement
+  observer: ResizeObserver
+}
+
+const panel = document.getElementById("terminal-panel")!
+const panes: Pane[] = []
+let focusedPane: Pane | null = null
+let counter = 0
+let cwdProvider: () => string = () => ""
+let onEmpty: () => void = () => {}
+
+export function configureTerminals(cwd: () => string, emptied: () => void): void {
+  cwdProvider = cwd
+  onEmpty = emptied
+}
+
+const paneById = (id: string) => {
+  const p = panes.find((p) => p.id === id)
+  if (!p) throw new Error(`terminal event for unknown terminal ${id}`)
+  return p
+}
+
+void listen<{ id: string; data: string }>("pty-data", (e) => {
+  const bin = atob(e.payload.data)
+  const bytes = new Uint8Array(bin.length)
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
+  paneById(e.payload.id).term.write(bytes)
+})
+void listen<{ id: string }>("pty-exit", (e) => closePane(paneById(e.payload.id)))
+
+/** True when keyboard focus is inside the terminal panel. */
+export const terminalHasFocus = () => panel.contains(document.activeElement)
+export const terminalVisible = () => !panel.hidden
+
+function fitAll(): void {
+  for (const p of panes) p.fit.fit()
+}
+
+export async function newTerminal(): Promise<void> {
+  panel.hidden = false
+  const id = `t${++counter}`
+  const el = document.createElement("div")
+  el.className = "term-pane"
+  panel.append(el)
+  const term = new Terminal({
+    fontFamily: '"JetBrains Mono", "Fira Code", ui-monospace, monospace',
+    fontSize: 13,
+    theme: { background: "#0b0914", foreground: "#e2d8ff", cursor: "#cc88ff", selectionBackground: "#3d2868" },
+    cursorBlink: true,
+  })
+  const fit = new FitAddon()
+  term.loadAddon(fit)
+  term.open(el)
+  fit.fit()
+  const pane: Pane = { id, term, fit, el, observer: new ResizeObserver(() => fit.fit()) }
+  pane.observer.observe(el)
+  panes.push(pane)
+  focusedPane = pane
+  el.addEventListener("focusin", () => (focusedPane = pane))
+  // These belong to the editor (palette, quick open, terminal toggle/split), not the shell.
+  term.attachCustomKeyEventHandler((e) => {
+    if (e.type !== "keydown" || !e.ctrlKey || e.altKey) return true
+    if (e.code === "Backquote" || e.code === "Backslash") return false
+    if (e.code === "KeyP") return false
+    return true
+  })
+  term.onData((data) => void invoke("pty_write", { id, data }))
+  term.onResize(({ rows, cols }) => void invoke("pty_resize", { id, rows, cols }))
+  await invoke("pty_open", { id, cwd: cwdProvider(), rows: term.rows, cols: term.cols })
+  term.focus()
+}
+
+function closePane(pane: Pane): void {
+  void invoke("pty_kill", { id: pane.id }) // kills a live shell, or just drops an exited one from the backend map
+  pane.observer.disconnect()
+  pane.term.dispose()
+  pane.el.remove()
+  panes.splice(panes.indexOf(pane), 1)
+  if (focusedPane === pane) focusedPane = panes[panes.length - 1] ?? null
+  if (panes.length === 0) {
+    panel.hidden = true
+    onEmpty()
+  } else {
+    fitAll()
+    focusedPane!.term.focus()
+  }
+}
+
+export function killTerminal(): void {
+  if (panes.length === 0) throw new Error("no terminal is open")
+  closePane(focusedPane ?? panes[panes.length - 1])
+}
+
+/** ^` : show the panel (opening a terminal if there is none) or hide it, keeping the shells alive. */
+export async function toggleTerminal(): Promise<void> {
+  if (panel.hidden) {
+    if (panes.length === 0) return newTerminal()
+    panel.hidden = false
+    requestAnimationFrame(() => {
+      fitAll()
+      focusedPane?.term.focus()
+    })
+  } else {
+    panel.hidden = true
+    onEmpty()
+  }
+}
