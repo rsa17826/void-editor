@@ -47,7 +47,9 @@ import { owoEnabled, owoExtension, setOwoEnabled } from "./owo.ts"
 import { refreshDecorations, setTextReplace, textReplaceExtension } from "./textreplace.ts"
 import { runFormatters } from "./format.ts"
 import { runAutoRegex } from "./autoregex-io.ts"
-import { linter, lintGutter } from "@codemirror/lint"
+import { forceLinting, linter, lintGutter } from "@codemirror/lint"
+import { go } from "@codemirror/lang-go"
+import { LspManager, type LspLocation } from "./lsp.ts"
 import { voidTheme } from "./theme.ts"
 import { formatPython, pybraceExtension, pybraceField } from "./pybrace.ts"
 import {
@@ -108,7 +110,50 @@ const languageSlot = new Compartment()
 
 function languageFor(path: string | null) {
   if (path === null || path.endsWith(".py")) return [python(), pybraceExtension]
+  if (path.endsWith(".go")) return [go()]
   return []
+}
+
+// ---- Language servers -------------------------------------------------------------
+const lsp = new LspManager()
+const lspRoot = (path: string) => workspace ?? path.slice(0, path.lastIndexOf("/"))
+
+lsp.onDiagnostics = (path) => {
+  for (const g of groups) if (g.active.path === path) forceLinting(g.view)
+}
+
+function lspPosition(view: EditorView) {
+  const head = view.state.selection.main.head
+  const line = view.state.doc.lineAt(head)
+  return { line: line.number - 1, character: head - line.from }
+}
+
+async function gotoLocation(loc: LspLocation): Promise<void> {
+  await openPath(loc.path)
+  const view = focused.view
+  const doc = view.state.doc
+  const at = (p: { line: number; character: number }) => doc.line(p.line + 1).from + p.character
+  view.dispatch({ selection: { anchor: at(loc.range.start), head: at(loc.range.end) }, scrollIntoView: true })
+  view.focus()
+}
+
+async function lspLookup(method: "textDocument/definition" | "textDocument/references"): Promise<void> {
+  const path = focused.active.path
+  if (path === null) throw new Error("save the file first: language servers need a file path")
+  const locs = await lsp.locations(method, path, lspRoot(path), lspPosition(focused.view))
+  if (locs.length === 0) return showErrorToUser(method === "textDocument/definition" ? "No definition found" : "No references found")
+  if (locs.length === 1) return gotoLocation(locs[0])
+  const rel = (p: string) => (workspace !== null && p.startsWith(workspace + "/") ? p.slice(workspace.length + 1) : p)
+  const textOf = async (l: LspLocation) => {
+    const open = allBuffers().find((b) => b.path === l.path)
+    const text = open ? (open === focused.active ? focused.view.state : open.state).doc.toString() : await invoke<string>("read_text", { path: l.path })
+    return text.split("\n")[l.range.start.line].trim()
+  }
+  const items: Item[] = []
+  for (const l of locs) {
+    items.push({ label: `${rel(l.path)}:${l.range.start.line + 1}  ${await textOf(l)}`, path: l.path, run: () => gotoLocation(l) })
+  }
+  showPicker(items, method === "textDocument/definition" ? "Definitions" : "References")
 }
 
 // ---- Search toggles (Alt+R / Alt+W / Alt+C) ---------------------------------
@@ -176,6 +221,8 @@ const vscodeKeys: KeyBinding[] = [
   { key: "Mod-Shift-i", run: formatPython },
   { key: "Mod-Shift-p", run: () => (showPicker(commands, "Type a command"), true), preventDefault: true },
   { key: "Mod-l", run: selectLine },
+  { key: "F12", run: run(() => lspLookup("textDocument/definition")), preventDefault: true },
+  { key: "Shift-F12", run: run(() => lspLookup("textDocument/references")), preventDefault: true },
 ]
 
 const commands: Item[] = [
@@ -194,6 +241,8 @@ const commands: Item[] = [
   { label: "View: Focus Left Split", run: () => focusGroup(-1) },
   { label: "View: Focus Right Split", run: () => focusGroup(1) },
   { label: "Owoify: Toggle", run: toggleOwo },
+  { label: "Go to Definition (F12)", run: () => lspLookup("textDocument/definition") },
+  { label: "Find All References (Shift+F12)", run: () => lspLookup("textDocument/references") },
   { label: "Text Replace: Reload textreplace.json", run: loadTextReplace },
   { label: "Text Replace: Open / Create textreplace.json", run: openTextReplaceFile },
   { label: "Format Document", run: formatDocument },
@@ -236,11 +285,36 @@ function makeState(doc: string, path: string | null): EditorState {
         async (view) => {
           const res = await runAutoRegex(view.state.doc.toString(), groupOfView(view).active.path, workspace, true)
           reportRuleErrors(res.errors)
-          return res.diagnostics.map((d) => ({ from: d.from, to: d.to, severity: d.severity, message: d.message }))
+          const out = res.diagnostics.map((d) => ({ from: d.from, to: d.to, severity: d.severity, message: d.message }))
+          const path = groupOfView(view).active.path
+          if (path !== null && lsp.handles(path)) {
+            // null = the server has not caught up with the latest text yet; its next publish re-runs the linter.
+            const items = lsp.diagnosticsFor(path, lspRoot(path)) ?? []
+            const doc = view.state.doc
+            const sev = ["error", "error", "warning", "info", "hint"] as const
+            for (const d of items) {
+              out.push({
+                from: doc.line(d.range.start.line + 1).from + d.range.start.character,
+                to: doc.line(d.range.end.line + 1).from + d.range.end.character,
+                severity: sev[d.severity ?? 1] as "error",
+                message: d.source ? `${d.message} (${d.source})` : d.message,
+              })
+            }
+          }
+          return out
         },
         { delay: 300 },
       ),
       EditorView.domEventHandlers({
+        // Alt+click = go to definition at the clicked position.
+        mousedown: (e, v) => {
+          if (!e.altKey || e.button !== 0) return false
+          const pos = v.posAtCoords({ x: e.clientX, y: e.clientY })
+          if (pos === null) return false
+          v.dispatch({ selection: { anchor: pos } })
+          void lspLookup("textDocument/definition")
+          return true
+        },
         focus: (_e, v) => {
           setFocused(groupOfView(v))
         },
@@ -259,6 +333,9 @@ function onUpdate(u: ViewUpdate): void {
   const g = groupOfView(u.view)
   if (u.docChanged) {
     const buf = g.active
+    if (buf.path !== null && lsp.handles(buf.path) && !u.transactions.some((t) => t.annotation(synced))) {
+      lsp.change(buf.path, lspRoot(buf.path), u.state.doc.toString())
+    }
     // Keep every other view of the same file identical.
     if (!u.transactions.some((t) => t.annotation(synced))) {
       for (const og of groups) {
@@ -486,6 +563,7 @@ async function openPath(path: string): Promise<void> {
   if (pristine && groups.every((x) => x.buffers.every((b) => b === pristine || b.key !== pristine.key))) {
     g.buffers.splice(g.buffers.indexOf(pristine), 1)
   }
+  if (!other && lsp.handles(path)) lsp.open(path, lspRoot(path), text)
   const buf = makeBuffer(path, text)
   buf.dirty = other?.dirty ?? false
   g.buffers.push(buf)
@@ -501,6 +579,7 @@ async function openFolder(): Promise<void> {
   const dir = await open({ multiple: false, directory: true })
   if (dir === null) return
   workspace = dir
+  lsp.configure((await loadSettings(dir)).lsp)
   setFocused(focused)
   await loadTextReplace()
   showPicker(await workspaceItems(), "Go to file in " + baseName(dir))
@@ -525,6 +604,10 @@ async function saveFile(forceAs = false): Promise<void> {
     }
   }
   await invoke("write_text", { path, contents })
+  if (lsp.handles(path)) {
+    if (path !== buf.path) lsp.open(path, lspRoot(path), contents)
+    else lsp.save(path, lspRoot(path), contents)
+  }
   const oldKey = buf.key
   for (const og of groups) {
     for (const b of og.buffers) {
@@ -811,7 +894,9 @@ async function startup(): Promise<void> {
   const dirs = paths.filter((p) => p.is_dir)
   if (dirs.length > 1) showErrorToUser(`Only one folder can be opened; ignoring ${dirs.slice(1).map((d) => d.path).join(", ")}`)
   if (dirs.length > 0) workspace = dirs[0].path
-  setOwoEnabled((await loadSettings(workspace))["owoify.enabled"])
+  const settings = await loadSettings(workspace)
+  lsp.configure(settings.lsp)
+  setOwoEnabled(settings["owoify.enabled"])
   await loadTextReplace()
   for (const p of paths.filter((p) => !p.is_dir)) await openPath(p.path)
   setFocused(focused)

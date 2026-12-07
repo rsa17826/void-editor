@@ -35,6 +35,8 @@
           default = pkgs.mkShell {
             nativeBuildInputs = with pkgs; [
               pkg-config
+              gopls
+              go
               rustc
               cargo
               cargo-tauri

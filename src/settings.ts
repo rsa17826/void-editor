@@ -6,7 +6,17 @@ export interface FormatterDef {
   args: string[] // "{file}" is replaced by the file path
 }
 
+export interface LspDef {
+  command: string
+  args: string[]
+  /** File extensions (without the dot) this server handles. */
+  extensions: string[]
+  languageId: string
+}
+
 export interface Settings {
+  /** Language servers by name; redefine a name to override it. */
+  lsp: Record<string, LspDef>
   "files.exclude": Record<string, boolean>
   /** File extension (or "*") -> formatter steps, run in this order. Steps: "autoregex", "pybrace", or a key of formatterDefs. */
   formatters: Record<string, string[]>
@@ -18,6 +28,7 @@ export interface Settings {
 }
 
 const BUILT_IN: Settings = {
+  lsp: { go: { command: "gopls", args: [], extensions: ["go"], languageId: "go" } },
   "files.exclude": {
     "**/.git": true,
     "**/node_modules": true,
@@ -61,6 +72,7 @@ export async function loadSettings(workspace: string | null): Promise<Settings> 
   if (workspace !== null) layers.push(await readJson(`${workspace}/.void/settings.json`))
   const out: Settings = {
     "files.exclude": { ...BUILT_IN["files.exclude"] },
+    lsp: { ...BUILT_IN.lsp },
     formatters: { ...BUILT_IN.formatters },
     formatterDefs: { ...BUILT_IN.formatterDefs },
     "autoregex.onSave": BUILT_IN["autoregex.onSave"],
@@ -69,6 +81,7 @@ export async function loadSettings(workspace: string | null): Promise<Settings> 
   for (const layer of layers) {
     if (!layer) continue
     Object.assign(out["files.exclude"], layer["files.exclude"])
+    Object.assign(out.lsp, layer.lsp)
     Object.assign(out.formatters, layer.formatters)
     Object.assign(out.formatterDefs, layer.formatterDefs)
     if (layer["autoregex.onSave"] !== undefined) out["autoregex.onSave"] = layer["autoregex.onSave"]

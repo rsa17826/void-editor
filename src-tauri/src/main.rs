@@ -116,10 +116,85 @@ fn run_formatter(program: String, args: Vec<String>, input: String) -> Result<St
     String::from_utf8(out.stdout).map_err(|e| format!("{program}: output is not utf-8: {e}"))
 }
 
+// ---- Language servers (LSP over stdio) -----------------------------------------
+struct LspServers(std::sync::Mutex<std::collections::HashMap<String, std::process::ChildStdin>>);
+
+#[derive(Clone, serde::Serialize)]
+struct LspMessage {
+    id: String,
+    message: String,
+}
+
+/// Start a language server; every message it sends is emitted as an "lsp-message" event.
+#[tauri::command]
+fn lsp_start(
+    app: tauri::AppHandle,
+    servers: tauri::State<LspServers>,
+    id: String,
+    program: String,
+    args: Vec<String>,
+    cwd: String,
+) -> Result<(), String> {
+    use std::io::{BufRead, Read};
+    use std::process::{Command, Stdio};
+    use tauri::Emitter;
+
+    let mut child = Command::new(&program)
+        .args(&args)
+        .current_dir(&cwd)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .map_err(|e| format!("{program}: {e}"))?;
+    let stdin = child.stdin.take().expect("stdin was piped");
+    let stdout = child.stdout.take().expect("stdout was piped");
+    servers.0.lock().unwrap().insert(id.clone(), stdin);
+    std::thread::spawn(move || {
+        let mut reader = std::io::BufReader::new(stdout);
+        loop {
+            let mut len: Option<usize> = None;
+            loop {
+                let mut line = String::new();
+                match reader.read_line(&mut line) {
+                    Ok(0) | Err(_) => return,
+                    Ok(_) => {}
+                }
+                let line = line.trim_end();
+                if line.is_empty() {
+                    break;
+                }
+                if let Some(v) = line.strip_prefix("Content-Length:") {
+                    len = v.trim().parse().ok();
+                }
+            }
+            let Some(len) = len else { return };
+            let mut buf = vec![0u8; len];
+            if reader.read_exact(&mut buf).is_err() {
+                return;
+            }
+            let message = String::from_utf8_lossy(&buf).into_owned();
+            let _ = app.emit("lsp-message", LspMessage { id: id.clone(), message });
+        }
+    });
+    Ok(())
+}
+
+#[tauri::command]
+fn lsp_send(servers: tauri::State<LspServers>, id: String, message: String) -> Result<(), String> {
+    use std::io::Write;
+    let mut map = servers.0.lock().unwrap();
+    let stdin = map.get_mut(&id).ok_or(format!("language server {id} is not running"))?;
+    write!(stdin, "Content-Length: {}\r\n\r\n{}", message.len(), message)
+        .and_then(|_| stdin.flush())
+        .map_err(|e| format!("{id}: {e}"))
+}
+
 fn main() {
     tauri::Builder::default()
+        .manage(LspServers(Default::default()))
         .plugin(tauri_plugin_dialog::init())
-        .invoke_handler(tauri::generate_handler![read_text, write_text, run_formatter, list_files, launch_paths, read_text_if_exists, read_data_url])
+        .invoke_handler(tauri::generate_handler![read_text, write_text, run_formatter, list_files, launch_paths, read_text_if_exists, read_data_url, lsp_start, lsp_send])
         .run(tauri::generate_context!())
         .expect("error while running void-editor");
 }
