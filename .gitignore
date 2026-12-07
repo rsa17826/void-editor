@@ -6,3 +6,5 @@
 *.gz
 *.tar
 *.tar.*
+**/node_modules
+node_modules
