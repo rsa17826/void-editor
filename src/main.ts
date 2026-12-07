@@ -14,6 +14,8 @@ import {
 import {
   copyLineDown,
   copyLineUp,
+  moveLineDown,
+  moveLineUp,
   cursorMatchingBracket,
   defaultKeymap,
   history,
@@ -148,15 +150,79 @@ async function gotoLocation(loc: LspLocation): Promise<void> {
   const doc = view.state.doc
   const at = (p: { line: number; character: number }) => doc.line(p.line + 1).from + p.character
   const from = at(loc.range.start)
-  // Only scroll when the target is outside the middle 66% of the viewport; then centre it.
-  const coords = view.coordsAtPos(from)
+  revealSelection(view, from, at(loc.range.end))
+}
+
+/** Select anchor..head; scroll only when the cursor is outside the middle 66% of the viewport, then centre it. */
+function revealSelection(view: EditorView, anchor: number, head: number): void {
+  const coords = view.coordsAtPos(head)
   const box = view.scrollDOM.getBoundingClientRect()
   const inMiddle = coords !== null && coords.top >= box.top + box.height * 0.17 && coords.bottom <= box.top + box.height * 0.83
   view.dispatch({
-    selection: { anchor: from, head: at(loc.range.end) },
-    effects: inMiddle ? [] : EditorView.scrollIntoView(from, { y: "center" }),
+    selection: { anchor, head },
+    effects: inMiddle ? [] : EditorView.scrollIntoView(head, { y: "center" }),
   })
   view.focus()
+}
+
+// ---- Cursor history across all files (mouse back / forward) --------------------------
+interface NavEntry {
+  key: string
+  anchor: number
+  head: number
+  line: number
+}
+const nav: NavEntry[] = []
+let navIdx = -1
+let navigating = false
+
+function navRecord(key: string, state: EditorState): void {
+  if (navigating) return
+  const sel = state.selection.main
+  const line = state.doc.lineAt(sel.head).number
+  const top = nav[navIdx]
+  if (top && top.key === key && top.anchor === sel.anchor && top.head === sel.head) return
+  nav.length = navIdx + 1 // moving after going back drops the forward entries
+  const e = { key, anchor: sel.anchor, head: sel.head, line }
+  // Moves within one line replace each other, so the history is not one entry per keystroke.
+  if (top && top.key === key && top.line === line) nav[navIdx] = e
+  else {
+    nav.push(e)
+    if (nav.length > 500) nav.shift()
+    navIdx = nav.length - 1
+  }
+}
+
+async function navGo(delta: -1 | 1): Promise<void> {
+  navigating = true
+  try {
+    for (let idx = navIdx + delta; idx >= 0 && idx < nav.length; idx += delta) {
+      const e = nav[idx]
+      const inFocused = focused.buffers.find((b) => b.key === e.key)
+      const other = groups.find((g) => g.buffers.some((b) => b.key === e.key))
+      if (inFocused) activate(focused, inFocused)
+      else if (other) {
+        setFocused(other)
+        activate(other, other.buffers.find((b) => b.key === e.key)!)
+      } else if (e.key.startsWith("untitled:")) continue // that buffer was closed
+      else await openPath(e.key)
+      navIdx = idx
+      const view = focused.view
+      const len = view.state.doc.length
+      revealSelection(view, Math.min(e.anchor, len), Math.min(e.head, len))
+      return
+    }
+  } finally {
+    navigating = false
+  }
+}
+
+for (const type of ["mousedown", "mouseup", "auxclick"] as const) {
+  window.addEventListener(type, (e) => {
+    if (e.button !== 3 && e.button !== 4) return
+    e.preventDefault() // keep the webview from doing its own history navigation
+    if (type === "mousedown") void navGo(e.button === 3 ? -1 : 1)
+  })
 }
 
 async function lspLookup(method: "textDocument/definition" | "textDocument/references"): Promise<void> {
@@ -343,8 +409,8 @@ const vscodeKeys: KeyBinding[] = [
   { key: "Mod-Shift-\\", run: cursorMatchingBracket },
   { key: "Mod-ArrowUp", run: indentJumpUp, shift: selectIndentJumpUp },
   { key: "Mod-ArrowDown", run: indentJumpDown, shift: selectIndentJumpDown },
-  { key: "Alt-ArrowUp", run: indentJumpUp },
-  { key: "Alt-ArrowDown", run: indentJumpDown },
+  { key: "Alt-ArrowUp", run: moveLineUp, preventDefault: true },
+  { key: "Alt-ArrowDown", run: moveLineDown, preventDefault: true },
   { key: "Shift-Alt-ArrowUp", run: copyLineUp, preventDefault: true },
   { key: "Shift-Alt-ArrowDown", run: copyLineDown, preventDefault: true },
   { key: "Alt-ArrowLeft", run: run(() => focusGroup(-1)), preventDefault: true },
@@ -372,6 +438,7 @@ const vscodeKeys: KeyBinding[] = [
   { key: "Mod-Shift-i", run: formatPython },
   { key: "Mod-Shift-p", run: () => (showPicker(commands, "Type a command"), true), preventDefault: true },
   { key: "Mod-l", run: selectLine },
+  { key: "Mod-n", run: run(newFile), preventDefault: true },
   { key: "F2", run: run(renameSymbol), preventDefault: true },
   { key: "F12", run: run(() => lspLookup("textDocument/definition")), preventDefault: true },
   { key: "Shift-F12", run: run(() => lspLookup("textDocument/references")), preventDefault: true },
@@ -393,6 +460,9 @@ const commands: Item[] = [
   { label: "View: Focus Left Split", run: () => focusGroup(-1) },
   { label: "View: Focus Right Split", run: () => focusGroup(1) },
   { label: "Owoify: Toggle", run: toggleOwo },
+  { label: "New File (Ctrl+N)", run: newFile },
+  { label: "Navigate Back", run: () => navGo(-1) },
+  { label: "Navigate Forward", run: () => navGo(1) },
   { label: "Rename Symbol (F2)", run: renameSymbol },
   { label: "Go to Definition (F12)", run: () => lspLookup("textDocument/definition") },
   { label: "Find All References (Shift+F12)", run: () => lspLookup("textDocument/references") },
@@ -467,8 +537,10 @@ function makeState(doc: string, path: string | null): EditorState {
           if (!e.altKey || e.button !== 0) return false
           const pos = v.posAtCoords({ x: e.clientX, y: e.clientY })
           if (pos === null) return false
+          e.preventDefault()
+          setFocused(groupOfView(v))
           v.dispatch({ selection: { anchor: pos } })
-          void lspLookup("textDocument/definition")
+          lspLookup("textDocument/definition").catch((err: Error) => showErrorToUser(err.message))
           return true
         },
         focus: (_e, v) => {
@@ -509,6 +581,15 @@ function onUpdate(u: ViewUpdate): void {
     }
     if (!buf.dirty) setDirty(buf.key, true)
   }
+  if (u.docChanged && !u.transactions.some((t) => t.annotation(synced))) {
+    // Keep history positions pointing at the same text after edits.
+    for (const e of nav) {
+      if (e.key !== g.active.key) continue
+      e.anchor = u.changes.mapPos(e.anchor)
+      e.head = u.changes.mapPos(e.head)
+      e.line = u.state.doc.lineAt(e.head).number
+    }
+  } else if (u.selectionSet && !u.docChanged) navRecord(g.active.key, u.state)
   const expanding = u.transactions.some((t) => t.isUserEvent("select.expand"))
   if ((u.selectionSet || u.docChanged) && !expanding) resetExpandHistory()
   if (g === focused) refreshStatus(u.state)
@@ -587,6 +668,7 @@ function activate(g: Group, buf: Buffer, takeFocus = true): void {
   g.active = buf
   g.view.setState(buf.state)
   g.view.scrollDOM.scrollTop = buf.scrollTop
+  navRecord(buf.key, buf.state)
   renderTabs(g)
   if (g === focused) setFocused(g)
   if (takeFocus) g.view.focus()
@@ -728,6 +810,12 @@ async function openPath(path: string): Promise<void> {
   activate(g, buf)
 }
 
+function newFile(): void {
+  const buf = makeBuffer(null, "")
+  focused.buffers.push(buf)
+  activate(focused, buf)
+}
+
 async function openFile(): Promise<void> {
   const path = await open({ multiple: false, directory: false, defaultPath: workspace ?? undefined })
   if (path !== null) await openPath(path)
@@ -767,6 +855,7 @@ async function saveFile(forceAs = false): Promise<void> {
     else lsp.save(path, lspRoot(path), contents)
   }
   const oldKey = buf.key
+  for (const e of nav) if (e.key === oldKey) e.key = path
   for (const og of groups) {
     for (const b of og.buffers) {
       if (b.key !== oldKey) continue

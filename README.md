@@ -75,4 +75,6 @@ Hovering a split focuses it (unless the palette is open).
 
 Add another entry (e.g. `rust-analyzer`) to get the same features for other languages; highlighting for them still needs a CodeMirror language package. The server root is the open folder, or the file's folder if none is open.
 
+Ctrl+N new file. Mouse back/forward buttons (or the Navigate Back/Forward commands) walk a cursor history shared by all files; Alt+Up/Down move lines, Shift+Alt+Up/Down duplicate them.
+
 Also: hover shows token info, F2 renames the token under the cursor (edits open as unsaved buffers), autocomplete pops up while typing (Enter/Tab accepts), F12 on a definition shows its references, and jumps only scroll when the target is outside the middle 66% of the view, then centre it.
