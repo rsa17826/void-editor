@@ -43,12 +43,21 @@ fn read_text_if_exists(path: String) -> Result<Option<String>, String> {
     }
 }
 
-/// A PNG file as a data: URL.
+/// An image file as a data: URL.
 #[tauri::command]
 fn read_data_url(path: String) -> Result<String, String> {
     use base64::{engine::general_purpose::STANDARD, Engine};
     let bytes = std::fs::read(&path).map_err(|e| format!("{path}: {e}"))?;
-    Ok(format!("data:image/png;base64,{}", STANDARD.encode(bytes)))
+    let ext = path.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+    let mime = match ext.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "svg" => "image/svg+xml",
+        _ => return Err(format!("{path}: unsupported image type")),
+    };
+    Ok(format!("data:{mime};base64,{}", STANDARD.encode(bytes)))
 }
 
 /// Every file under `root` (relative paths); folders named in `skip` are not entered.

@@ -2,6 +2,7 @@ import { type Extension, type Range, StateEffect } from "@codemirror/state"
 import { syntaxTree } from "@codemirror/language"
 import { highlightTree } from "@lezer/highlight"
 import { voidHighlight } from "./theme.ts"
+import { lspDecoField } from "./lspdecos.ts"
 import { Decoration, type DecorationSet, EditorView, ViewPlugin, type ViewUpdate, WidgetType } from "@codemirror/view"
 
 // Port of the textreplace extension: textreplace.json maps literal text to what is shown instead.
@@ -99,7 +100,18 @@ export function highlightClassAt(view: EditorView, pos: number): string {
 
 /** CSS classes for a widget replacing doc[from, to]: base + syntax colour + selection-match highlight. */
 export function widgetClass(view: EditorView, from: number, to: number, base: string): string {
-  let cls = `${base} ${highlightClassAt(view, from)}`
+  // Keep the replaced text's look: semantic colour if the server gave one, else the syntax colour; dimmed if unused.
+  const { sem, dim } = view.state.field(lspDecoField)
+  let semantic = ""
+  sem.between(from, from, (a, b, d) => {
+    if (a <= from && from < b) semantic = d.spec.class
+  })
+  let unused = false
+  dim.between(from, Math.max(to, from + 1), () => {
+    unused = true
+    return false
+  })
+  let cls = `${base} ${semantic || highlightClassAt(view, from)}${unused ? " lsp-unused" : ""}`
   const sel = view.state.selection.main
   if (!sel.empty && (to <= sel.from || from >= sel.to)) {
     const selected = view.state.sliceDoc(sel.from, sel.to)
@@ -114,6 +126,7 @@ export function needsRebuild(u: ViewUpdate): boolean {
     u.docChanged ||
     u.selectionSet ||
     syntaxTree(u.state) !== syntaxTree(u.startState) ||
+    u.state.field(lspDecoField) !== u.startState.field(lspDecoField) ||
     u.viewportChanged ||
     u.startState.doc !== u.state.doc ||
     u.transactions.some((t) => t.effects.some((e) => e.is(refreshDecorations)))

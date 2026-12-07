@@ -86,3 +86,15 @@ Ctrl+` shows/hides a terminal panel at the bottom (the shells keep running while
 ## Semantic colours
 
 With a language server, functions, variables, parameters, classes/types, properties and namespaces get distinct colours (`.tok-*` in `src/style.css`), and code the server reports as unused (diagnostic tag "unnecessary", or "declared and not used") is dimmed (`.lsp-unused`).
+
+## Background image and sticker
+
+In settings: `"background.image": "/path/bg.png"`, `"background.sticker": "/path/sticker.png"`, `"background.dim": 0.3` (0..1, darkens the background so text stays readable). Paths are absolute or relative to the config folder; png, jpg, webp, gif and svg work. The image is fixed behind all panes (they turn transparent), the sticker is pinned bottom right and ignores the mouse. Takes effect on startup / opening a folder. Hovering a terminal focuses it, like the editor splits.
+
+## Editing extras
+
+- Double-click a bracket or quote: selects what it encloses, without the tokens on the token's inner half, with them on the outer half. Double-click whitespace inside a bracket or quote pair selects the pair's contents. (Quotes are paired per line; triple-quoted strings are not special-cased.)
+- Ctrl+X with nothing selected cuts the whole line (newline included) to the clipboard; Ctrl+D deletes it.
+- Typing `(`, `[`, `{`, `"`, `'` or a backtick over a selection wraps it.
+- Terminal: Ctrl+C (or Ctrl+Shift+C) copies when text is selected; with no selection Ctrl+C interrupts the command.
+- `nix run . -- path/to/file_or_folder` builds and runs the packaged editor (`nix build` gives `./result/bin/void-editor`); `nix develop` gives the dev shell. The package has one placeholder hash (`npmDeps`, `lib.fakeHash`): run `nix build` once, copy the `got:` hash from the error into `flake.nix`. If you change `package-lock.json`, repeat. Cargo dependencies come from `src-tauri/Cargo.lock` (keep it committed and in sync).

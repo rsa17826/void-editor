@@ -11,9 +11,8 @@
       nixpkgs,
     }:
     let
-      pkgs = import nixpkgs {
-        system = "x86_64-linux";
-      };
+      system = "x86_64-linux";
+      pkgs = import nixpkgs { inherit system; };
       libs = with pkgs; [
         webkitgtk_4_1
         gtk3
@@ -28,33 +27,87 @@
         harfbuzz
         glib-networking
       ];
+      tools = with pkgs; [
+        pkg-config
+        gopls
+        go
+        rustc
+        cargo
+        cargo-tauri
+        nodejs
+        ruff
+        gobject-introspection
+      ];
+      env = ''
+        export LD_LIBRARY_PATH="${pkgs.lib.makeLibraryPath libs}:$LD_LIBRARY_PATH"
+        export XDG_DATA_DIRS="${pkgs.gsettings-desktop-schemas}/share/gsettings-schemas/${pkgs.gsettings-desktop-schemas.name}:${pkgs.gtk3}/share/gsettings-schemas/${pkgs.gtk3.name}:$XDG_DATA_DIRS"
+        export GIO_MODULE_DIR="${pkgs.glib-networking}/lib/gio/modules/"
+        # Blank window workaround for NVIDIA + Wayland
+        export WEBKIT_DISABLE_DMABUF_RENDERER=1
+      '';
+
+      void-editor = pkgs.rustPlatform.buildRustPackage (finalAttrs: {
+        pname = "void-editor";
+        version = "0.1.0";
+
+        src = pkgs.lib.cleanSourceWith {
+          src = ./.;
+          filter =
+            path: _type:
+            !(builtins.elem (baseNameOf path) [
+              "node_modules"
+              "dist"
+              "target"
+              ".git"
+              "result"
+            ]);
+        };
+
+        cargoRoot = "src-tauri";
+        buildAndTestSubdir = finalAttrs.cargoRoot;
+        cargoLock.lockFile = ./src-tauri/Cargo.lock;
+
+        npmDeps = pkgs.fetchNpmDeps {
+          name = "${finalAttrs.pname}-${finalAttrs.version}-npm-deps";
+          inherit (finalAttrs) src;
+          hash = "sha256-hobw+bMiBxlSdY2MZCaxFGQAuWbDojb/X5L4fL9kHhU=";
+        };
+
+        nativeBuildInputs = with pkgs; [
+          cargo-tauri.hook
+          nodejs
+          npmHooks.npmConfigHook
+          pkg-config
+          wrapGAppsHook3
+        ];
+        buildInputs = libs;
+
+        doCheck = false;
+
+        # Language server, formatter and the NVIDIA + Wayland blank-window workaround.
+        preFixup = ''
+          gappsWrapperArgs+=(
+            --prefix PATH : ${pkgs.lib.makeBinPath (with pkgs; [ gopls go ruff ])}
+            --set WEBKIT_DISABLE_DMABUF_RENDERER 1
+          )
+        '';
+
+        meta = {
+          description = "Void editor: Tauri + CodeMirror";
+          mainProgram = "void-editor";
+        };
+      });
     in
     {
-      devShells = {
-        x86_64-linux = {
-          default = pkgs.mkShell {
-            nativeBuildInputs = with pkgs; [
-              pkg-config
-              gopls
-              go
-              rustc
-              cargo
-              cargo-tauri
-              nodejs
-              ruff
-              gobject-introspection
-            ];
-            buildInputs = libs;
-
-            shellHook = ''
-              export LD_LIBRARY_PATH="${pkgs.lib.makeLibraryPath libs}:$LD_LIBRARY_PATH"
-              export XDG_DATA_DIRS="${pkgs.gsettings-desktop-schemas}/share/gsettings-schemas/${pkgs.gsettings-desktop-schemas.name}:${pkgs.gtk3}/share/gsettings-schemas/${pkgs.gtk3.name}:$XDG_DATA_DIRS"
-              export GIO_MODULE_DIR="${pkgs.glib-networking}/lib/gio/modules/"
-              # Blank window workaround for NVIDIA + Wayland
-              export WEBKIT_DISABLE_DMABUF_RENDERER=1
-            '';
-          };
-        };
+      packages.${system}.default = void-editor;
+      apps.${system}.default = {
+        type = "app";
+        program = "${void-editor}/bin/void-editor";
+      };
+      devShells.${system}.default = pkgs.mkShell {
+        nativeBuildInputs = tools;
+        buildInputs = libs;
+        shellHook = env;
       };
     };
 }

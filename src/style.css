@@ -85,3 +85,29 @@ body {
 .tok-namespace { color: #ffcc00; }
 .tok-enumMember, .tok-constant { color: #ffb86c; }
 .lsp-unused { opacity: 0.45; }
+
+/* Background image: the body shows it; every pane above it turns transparent. */
+body.has-bg {
+  background-image: var(--bg-image);
+  background-size: cover;
+  background-position: center;
+  background-repeat: no-repeat;
+  background-attachment: fixed;
+}
+body.has-bg::before {
+  content: ""; position: fixed; inset: 0; pointer-events: none;
+  background: rgba(11, 9, 20, var(--bg-dim, 0));
+}
+body.has-bg #editors, body.has-bg .group, body.has-bg .tabs, body.has-bg .tab, body.has-bg #terminal-panel,
+body.has-bg #statusbar, body.has-bg .cm-editor, body.has-bg .cm-scroller, body.has-bg .cm-gutters,
+body.has-bg .cm-activeLine, body.has-bg .cm-activeLineGutter { background-color: transparent !important; }
+body.has-bg .xterm-viewport { background-color: transparent !important; }
+body.has-bg .tab.active { background-color: #7860a833 !important; }
+body.has-bg #palette { background: #0f0c1ee8; }
+/* Sticker: pinned bottom right over the editor area, never blocks the mouse. */
+#sticker { display: none; }
+body.has-sticker #sticker {
+  display: block; position: fixed; inset: 0; pointer-events: none; z-index: 5;
+  background-image: var(--sticker-image); background-repeat: no-repeat;
+  background-position: 100% calc(100% - 10px);
+}

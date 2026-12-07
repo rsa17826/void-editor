@@ -23,6 +23,11 @@ export interface Settings {
   formatterDefs: Record<string, FormatterDef>
   /** Apply the auto-regex rules whenever a file is saved. */
   "autoregex.onSave": boolean
+  /** Background image behind everything, and a sticker pinned to the bottom right. Absolute paths, or relative to the app config folder. */
+  "background.image": string | null
+  "background.sticker": string | null
+  /** 0..1: how much of the background image is darkened so text stays readable. */
+  "background.dim": number
   /** Show text owoified (display only). */
   "owoify.enabled": boolean
 }
@@ -46,6 +51,9 @@ const BUILT_IN: Settings = {
   },
   "autoregex.onSave": true,
   "owoify.enabled": true,
+  "background.image": null,
+  "background.sticker": null,
+  "background.dim": 0,
 }
 
 async function readJson(path: string): Promise<Partial<Settings> | null> {
@@ -77,6 +85,9 @@ export async function loadSettings(workspace: string | null): Promise<Settings> 
     formatterDefs: { ...BUILT_IN.formatterDefs },
     "autoregex.onSave": BUILT_IN["autoregex.onSave"],
     "owoify.enabled": BUILT_IN["owoify.enabled"],
+    "background.image": BUILT_IN["background.image"],
+    "background.sticker": BUILT_IN["background.sticker"],
+    "background.dim": BUILT_IN["background.dim"],
   }
   for (const layer of layers) {
     if (!layer) continue
@@ -86,6 +97,9 @@ export async function loadSettings(workspace: string | null): Promise<Settings> 
     Object.assign(out.formatterDefs, layer.formatterDefs)
     if (layer["autoregex.onSave"] !== undefined) out["autoregex.onSave"] = layer["autoregex.onSave"]
     if (layer["owoify.enabled"] !== undefined) out["owoify.enabled"] = layer["owoify.enabled"]
+    for (const k of ["background.image", "background.sticker", "background.dim"] as const) {
+      if (layer[k] !== undefined) (out as any)[k] = layer[k]
+    }
   }
   return out
 }

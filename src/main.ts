@@ -57,7 +57,9 @@ import { forceLinting, linter, lintGutter } from "@codemirror/lint"
 import { go } from "@codemirror/lang-go"
 import { acceptCompletion, autocompletion, type Completion, type CompletionContext } from "@codemirror/autocomplete"
 import { hoverTooltip } from "@codemirror/view"
-import { StateEffect, StateField } from "@codemirror/state"
+import { pairSelectOnDoubleClick } from "./pairselect.ts"
+import { applyBackground } from "./background.ts"
+import { lspDecoField, setDim, setSemantic } from "./lspdecos.ts"
 import { configureTerminals, killTerminal, newTerminal, terminalHasFocus, toggleTerminal } from "./terminal.ts"
 import { LspManager, pathToUri, uriToPath, type LspLocation } from "./lsp.ts"
 import { voidTheme } from "./theme.ts"
@@ -125,34 +127,48 @@ function languageFor(path: string | null) {
   return []
 }
 
+/** Ctrl+X with nothing selected cuts the whole line(s), newline included; otherwise the normal cut. */
+function cutOrDeleteLines(view: EditorView): boolean {
+  const sel = view.state.selection
+  if (sel.ranges.some((r) => !r.empty)) return false
+  const doc = view.state.doc
+  const seen = new Set<number>()
+  const texts: string[] = []
+  for (const r of sel.ranges) {
+    const n = doc.lineAt(r.head).number
+    if (!seen.has(n)) (seen.add(n), texts.push(doc.line(n).text))
+  }
+  void navigator.clipboard.writeText(texts.join("\n") + "\n")
+  return deleteLines(view)
+}
+
+/** Typing a bracket or quote over a selection wraps it instead of replacing it. */
+const SURROUND: Record<string, string> = { "(": ")", "[": "]", "{": "}", '"': '"', "'": "'", "`": "`" }
+const surroundSelection = EditorView.inputHandler.of((view, _from, _to, text) => {
+  const close = SURROUND[text]
+  if (close === undefined || view.state.selection.ranges.every((r) => r.empty)) return false
+  view.dispatch(
+    view.state.changeByRange((r) =>
+      r.empty
+        ? { changes: { from: r.from, insert: text }, range: EditorSelection.cursor(r.from + text.length) }
+        : {
+            changes: [
+              { from: r.from, insert: text },
+              { from: r.to, insert: close },
+            ],
+            range: EditorSelection.range(r.from + text.length, r.to + text.length),
+          },
+    ),
+    { userEvent: "input.type", scrollIntoView: true },
+  )
+  return true
+})
+
 // ---- Language servers -------------------------------------------------------------
 const lsp = new LspManager()
 const lspRoot = (path: string) => workspace ?? path.slice(0, path.lastIndexOf("/"))
 
 // Semantic colouring (function / variable / class ...) and dimmed unused code, both from the language server.
-interface LspDecos {
-  sem: DecorationSet
-  dim: DecorationSet
-}
-const setSemantic = StateEffect.define<DecorationSet>()
-const setDim = StateEffect.define<DecorationSet>()
-const lspDecoField = StateField.define<LspDecos>({
-  create: () => ({ sem: Decoration.none, dim: Decoration.none }),
-  update(v, tr) {
-    let { sem, dim } = v
-    if (tr.docChanged) {
-      sem = sem.map(tr.changes)
-      dim = dim.map(tr.changes)
-    }
-    for (const e of tr.effects) {
-      if (e.is(setSemantic)) sem = e.value
-      else if (e.is(setDim)) dim = e.value
-    }
-    return { sem, dim }
-  },
-  provide: (f) => [EditorView.decorations.from(f, (v) => v.sem), EditorView.decorations.from(f, (v) => v.dim)],
-})
-
 const isUnused = (d: { tags?: number[]; message: string }) =>
   d.tags?.includes(1) || /declared and not used|imported and not used/.test(d.message)
 
@@ -509,6 +525,7 @@ const panelScope = "editor search-panel"
 
 const vscodeKeys: KeyBinding[] = [
   { key: "Mod-d", run: deleteLines },
+  { key: "Mod-x", run: cutOrDeleteLines },
   { key: "Mod-e", run: selectNextOccurrence, preventDefault: true },
   { key: "Mod-Shift-l", run: selectSelectionMatches, preventDefault: true },
   { key: "Shift-Alt-i", run: cursorsAtLineEnds, preventDefault: true },
@@ -617,6 +634,7 @@ function makeState(doc: string, path: string | null): EditorState {
       languageSlot.of(languageFor(path)),
       lintGutter(),
       lspDecoField,
+      surroundSelection,
       textReplaceExtension,
       owoExtension,
       linter(
@@ -647,6 +665,10 @@ function makeState(doc: string, path: string | null): EditorState {
       EditorView.domEventHandlers({
         // Alt+click = go to definition at the clicked position.
         mousedown: (e, v) => {
+          if (e.detail === 2 && e.button === 0 && !e.altKey && pairSelectOnDoubleClick(e, v)) {
+            e.preventDefault()
+            return true
+          }
           if (!e.altKey || e.button !== 0) return false
           const pos = v.posAtCoords({ x: e.clientX, y: e.clientY })
           if (pos === null) return false
@@ -829,7 +851,7 @@ function createGroup(index: number, buf: Buffer): Group {
   renderTabs(g)
   // Focus follows the mouse (but never steals focus from the picker).
   el.addEventListener("mouseenter", () => {
-    if (!paletteEl.hidden || focused === g) return
+    if (!paletteEl.hidden || (focused === g && g.view.hasFocus)) return
     setFocused(g)
     g.view.focus()
   })
@@ -941,7 +963,9 @@ async function openFolder(): Promise<void> {
   if (dir === null) return
   workspace = dir
   await listWorkspaceFiles(dir)
-  lsp.configure((await loadSettings(dir)).lsp)
+  const dirSettings = await loadSettings(dir)
+  await applyBackground(dirSettings)
+  lsp.configure(dirSettings.lsp)
   setFocused(focused)
   await loadTextReplace()
   showPicker(await workspaceItems(), "Go to file in " + baseName(dir))
@@ -1281,6 +1305,7 @@ async function startup(): Promise<void> {
   if (dirs.length > 0) workspace = dirs[0].path
   const settings = await loadSettings(workspace)
   if (workspace !== null) await listWorkspaceFiles(workspace)
+  await applyBackground(settings)
   lsp.configure(settings.lsp)
   setOwoEnabled(settings["owoify.enabled"])
   await loadTextReplace()

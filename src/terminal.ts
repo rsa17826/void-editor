@@ -55,8 +55,9 @@ export async function newTerminal(): Promise<void> {
   const term = new Terminal({
     fontFamily: '"JetBrains Mono", "Fira Code", ui-monospace, monospace',
     fontSize: 13,
-    theme: { background: "#0b0914", foreground: "#e2d8ff", cursor: "#cc88ff", selectionBackground: "#3d2868" },
+    theme: { background: "#00000000", foreground: "#e2d8ff", cursor: "#cc88ff", selectionBackground: "#3d2868" },
     cursorBlink: true,
+    allowTransparency: true,
   })
   const fit = new FitAddon()
   term.loadAddon(fit)
@@ -67,9 +68,21 @@ export async function newTerminal(): Promise<void> {
   panes.push(pane)
   focusedPane = pane
   el.addEventListener("focusin", () => (focusedPane = pane))
+  // Focus follows the mouse here too (but never steals focus from the picker).
+  el.addEventListener("mouseenter", () => {
+    if (document.getElementById("palette")!.hidden && !el.contains(document.activeElement)) term.focus()
+  })
   // These belong to the editor (palette, quick open, terminal toggle/split), not the shell.
   term.attachCustomKeyEventHandler((e) => {
     if (e.type !== "keydown" || !e.ctrlKey || e.altKey) return true
+    // Ctrl+C copies when text is selected; with no selection it reaches the shell as an interrupt.
+    if (e.code === "KeyC" && (e.shiftKey || term.hasSelection())) {
+      if (term.hasSelection()) {
+        void navigator.clipboard.writeText(term.getSelection())
+        term.clearSelection()
+      }
+      return false
+    }
     if (e.code === "Backquote" || e.code === "Backslash") return false
     if (e.code === "KeyP") return false
     return true
