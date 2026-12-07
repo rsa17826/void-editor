@@ -12,6 +12,8 @@ import {
   type KeyBinding,
 } from "@codemirror/view"
 import {
+  copyLineDown,
+  copyLineUp,
   cursorMatchingBracket,
   defaultKeymap,
   history,
@@ -85,6 +87,7 @@ interface Buffer {
   path: string | null // null = untitled
   state: EditorState
   dirty: boolean
+  scrollTop: number
 }
 
 interface Group {
@@ -131,23 +134,27 @@ function lspPosition(view: EditorView) {
 }
 
 async function gotoLocation(loc: LspLocation): Promise<void> {
-  await openPath(loc.path)
+  // Prefer the file's tab in the focused split, then any other split, and only then open it here.
+  const inFocused = focused.buffers.find((b) => b.path === loc.path)
+  if (inFocused) activate(focused, inFocused)
+  else {
+    const other = groups.find((g) => g.buffers.some((b) => b.path === loc.path))
+    if (other) {
+      setFocused(other)
+      activate(other, other.buffers.find((b) => b.path === loc.path)!)
+    } else await openPath(loc.path)
+  }
   const view = focused.view
   const doc = view.state.doc
   const at = (p: { line: number; character: number }) => doc.line(p.line + 1).from + p.character
   const from = at(loc.range.start)
-  view.dispatch({ selection: { anchor: from, head: at(loc.range.end) } })
   // Only scroll when the target is outside the middle 66% of the viewport; then centre it.
-  view.requestMeasure({
-    read: () => {
-      const top = view.lineBlockAt(from).top
-      const h = view.scrollDOM.clientHeight
-      const rel = top - view.scrollDOM.scrollTop
-      return rel >= h * 0.17 && rel <= h * 0.83 ? null : top - h / 2
-    },
-    write: (target) => {
-      if (target !== null) view.scrollDOM.scrollTop = Math.max(0, target)
-    },
+  const coords = view.coordsAtPos(from)
+  const box = view.scrollDOM.getBoundingClientRect()
+  const inMiddle = coords !== null && coords.top >= box.top + box.height * 0.17 && coords.bottom <= box.top + box.height * 0.83
+  view.dispatch({
+    selection: { anchor: from, head: at(loc.range.end) },
+    effects: inMiddle ? [] : EditorView.scrollIntoView(from, { y: "center" }),
   })
   view.focus()
 }
@@ -336,8 +343,10 @@ const vscodeKeys: KeyBinding[] = [
   { key: "Mod-Shift-\\", run: cursorMatchingBracket },
   { key: "Mod-ArrowUp", run: indentJumpUp, shift: selectIndentJumpUp },
   { key: "Mod-ArrowDown", run: indentJumpDown, shift: selectIndentJumpDown },
-  { key: "Alt-ArrowUp", run: indentJumpUp, shift: selectIndentJumpUp },
-  { key: "Alt-ArrowDown", run: indentJumpDown, shift: selectIndentJumpDown },
+  { key: "Alt-ArrowUp", run: indentJumpUp },
+  { key: "Alt-ArrowDown", run: indentJumpDown },
+  { key: "Shift-Alt-ArrowUp", run: copyLineUp, preventDefault: true },
+  { key: "Shift-Alt-ArrowDown", run: copyLineDown, preventDefault: true },
   { key: "Alt-ArrowLeft", run: run(() => focusGroup(-1)), preventDefault: true },
   { key: "Alt-ArrowRight", run: run(() => focusGroup(1)), preventDefault: true },
   { key: "Mod-Alt-ArrowLeft", run: run(() => moveTab(-1)), preventDefault: true },
@@ -473,7 +482,7 @@ function makeState(doc: string, path: string | null): EditorState {
 
 function makeBuffer(path: string | null, text: string, key?: string): Buffer {
   const k = key ?? path ?? `untitled:${++untitledCount}`
-  return { key: k, path, state: makeState(text, path), dirty: false }
+  return { key: k, path, state: makeState(text, path), dirty: false, scrollTop: 0 }
 }
 
 function onUpdate(u: ViewUpdate): void {
@@ -574,8 +583,10 @@ function setFocused(g: Group): void {
 /** Show `buf` in group `g`. */
 function activate(g: Group, buf: Buffer, takeFocus = true): void {
   g.active.state = g.view.state
+  g.active.scrollTop = g.view.scrollDOM.scrollTop
   g.active = buf
   g.view.setState(buf.state)
+  g.view.scrollDOM.scrollTop = buf.scrollTop
   renderTabs(g)
   if (g === focused) setFocused(g)
   if (takeFocus) g.view.focus()
