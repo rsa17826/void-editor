@@ -113,6 +113,7 @@ export function needsRebuild(u: ViewUpdate): boolean {
   return (
     u.docChanged ||
     u.selectionSet ||
+    syntaxTree(u.state) !== syntaxTree(u.startState) ||
     u.viewportChanged ||
     u.startState.doc !== u.state.doc ||
     u.transactions.some((t) => t.effects.some((e) => e.is(refreshDecorations)))

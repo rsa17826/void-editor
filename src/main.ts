@@ -217,6 +217,19 @@ async function navGo(delta: -1 | 1): Promise<void> {
   }
 }
 
+// Browser back / forward keys (XF86Back / XF86Forward, evdev 158 / 159) and their legacy key codes.
+window.addEventListener(
+  "keydown",
+  (e) => {
+    const back = e.key === "BrowserBack" || e.code === "BrowserBack" || e.key === "XF86Back" || e.keyCode === 166
+    const fwd = e.key === "BrowserForward" || e.code === "BrowserForward" || e.key === "XF86Forward" || e.keyCode === 167
+    if (!back && !fwd) return
+    e.preventDefault()
+    void navGo(back ? -1 : 1)
+  },
+  true,
+)
+
 for (const type of ["mousedown", "mouseup", "auxclick"] as const) {
   window.addEventListener(type, (e) => {
     if (e.button !== 3 && e.button !== 4) return
@@ -225,10 +238,15 @@ for (const type of ["mousedown", "mouseup", "auxclick"] as const) {
   })
 }
 
-async function lspLookup(method: "textDocument/definition" | "textDocument/references"): Promise<void> {
+async function lspLookup(method: "textDocument/definition" | "textDocument/references", at?: number): Promise<void> {
   const path = focused.active.path
   if (path === null) throw new Error("save the file first: language servers need a file path")
   const pos = lspPosition(focused.view)
+  if (at !== undefined) {
+    const line = focused.view.state.doc.lineAt(at)
+    pos.line = line.number - 1
+    pos.character = at - line.from
+  }
   const locs = await lsp.locations(method, path, lspRoot(path), pos)
   const onSelf = (l: LspLocation) =>
     l.path === path &&
@@ -438,6 +456,8 @@ const vscodeKeys: KeyBinding[] = [
   { key: "Mod-Shift-i", run: formatPython },
   { key: "Mod-Shift-p", run: () => (showPicker(commands, "Type a command"), true), preventDefault: true },
   { key: "Mod-l", run: selectLine },
+  { key: "Mod-u", run: run(() => navGo(-1)), preventDefault: true },
+  { key: "Mod-Shift-u", run: run(() => navGo(1)), preventDefault: true },
   { key: "Mod-n", run: run(newFile), preventDefault: true },
   { key: "F2", run: run(renameSymbol), preventDefault: true },
   { key: "F12", run: run(() => lspLookup("textDocument/definition")), preventDefault: true },
@@ -540,7 +560,8 @@ function makeState(doc: string, path: string | null): EditorState {
           e.preventDefault()
           setFocused(groupOfView(v))
           v.dispatch({ selection: { anchor: pos } })
-          lspLookup("textDocument/definition").catch((err: Error) => showErrorToUser(err.message))
+          // Ask about the start of the identifier: positions at a token's far edge or inside a widget are unreliable.
+          lspLookup("textDocument/definition", v.state.wordAt(pos)?.from ?? pos).catch((err: Error) => showErrorToUser(err.message))
           return true
         },
         focus: (_e, v) => {
