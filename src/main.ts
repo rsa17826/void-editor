@@ -42,7 +42,9 @@ import { ask, open, save } from "@tauri-apps/plugin-dialog"
 import { cursorsAtLineEnds, deleteLines } from "./lines.ts"
 import { fileIconUrl, folderIconUrlFor, iconImg, initIconTheme, loadFolderIcons } from "./icons.ts"
 import { makeExcluder, prunableNames } from "./glob.ts"
-import { loadSettings } from "./settings.ts"
+import { configDir, loadSettings } from "./settings.ts"
+import { owoEnabled, owoExtension, setOwoEnabled } from "./owo.ts"
+import { refreshDecorations, setTextReplace, textReplaceExtension } from "./textreplace.ts"
 import { runFormatters } from "./format.ts"
 import { runAutoRegex } from "./autoregex-io.ts"
 import { linter, lintGutter } from "@codemirror/lint"
@@ -191,6 +193,9 @@ const commands: Item[] = [
   { label: "View: Move Tab Right", run: () => moveTab(1) },
   { label: "View: Focus Left Split", run: () => focusGroup(-1) },
   { label: "View: Focus Right Split", run: () => focusGroup(1) },
+  { label: "Owoify: Toggle", run: toggleOwo },
+  { label: "Text Replace: Reload textreplace.json", run: loadTextReplace },
+  { label: "Text Replace: Open / Create textreplace.json", run: openTextReplaceFile },
   { label: "Format Document", run: formatDocument },
   { label: "Format: pybrace blank lines only", run: () => formatPython(focused.view) },
   { label: "Find", run: () => openSearchPanel(focused.view) },
@@ -225,6 +230,8 @@ function makeState(doc: string, path: string | null): EditorState {
       voidTheme,
       languageSlot.of(languageFor(path)),
       lintGutter(),
+      textReplaceExtension,
+      owoExtension,
       linter(
         async (view) => {
           const res = await runAutoRegex(view.state.doc.toString(), groupOfView(view).active.path, workspace, true)
@@ -388,6 +395,12 @@ function createGroup(index: number, buf: Buffer): Group {
   const g: Group = { buffers: [buf], active: buf, view, el, tabsEl }
   groups.splice(index, 0, g)
   renderTabs(g)
+  // Focus follows the mouse (but never steals focus from the picker).
+  el.addEventListener("mouseenter", () => {
+    if (!paletteEl.hidden || focused === g) return
+    setFocused(g)
+    g.view.focus()
+  })
   return g
 }
 
@@ -489,6 +502,7 @@ async function openFolder(): Promise<void> {
   if (dir === null) return
   workspace = dir
   setFocused(focused)
+  await loadTextReplace()
   showPicker(await workspaceItems(), "Go to file in " + baseName(dir))
 }
 
@@ -525,6 +539,7 @@ async function saveFile(forceAs = false): Promise<void> {
   }
   groups.forEach(renderTabs)
   setFocused(g)
+  if (baseName(path) === "textreplace.json") await loadTextReplace()
 }
 
 async function confirmDiscard(count: number): Promise<boolean> {
@@ -598,6 +613,43 @@ async function formatDocument(): Promise<void> {
     return res.text
   })
   if (after !== before) replaceChanged(g.view, before, after)
+}
+
+// ---- textreplace.json and owoify ---------------------------------------------------
+function refreshAllViews(): void {
+  for (const g of groups) g.view.dispatch({ effects: refreshDecorations.of(null) })
+}
+
+/** textreplace.json from the config folder, then the workspace root (workspace wins). */
+async function loadTextReplace(): Promise<void> {
+  const files = [`${await configDir()}/textreplace.json`]
+  if (workspace !== null) files.push(`${workspace}/textreplace.json`)
+  const merged: Record<string, unknown> = {}
+  for (const path of files) {
+    const text = await invoke<string | null>("read_text_if_exists", { path })
+    if (text === null) continue
+    try {
+      Object.assign(merged, JSON.parse(text))
+    } catch (e) {
+      throw new Error(`${path}: ${(e as Error).message}`)
+    }
+  }
+  setTextReplace(merged)
+  refreshAllViews()
+}
+
+async function openTextReplaceFile(): Promise<void> {
+  if (workspace === null) throw new Error("Open a folder first (^k o): textreplace.json lives in the project root")
+  const path = `${workspace}/textreplace.json`
+  if ((await invoke<string | null>("read_text_if_exists", { path })) === null) {
+    await invoke("write_text", { path, contents: "{\n}\n" })
+  }
+  await openPath(path)
+}
+
+function toggleOwo(): void {
+  setOwoEnabled(!owoEnabled())
+  refreshAllViews()
 }
 
 // ---- Quick open ----------------------------------------------------------------
@@ -747,6 +799,26 @@ void initIconTheme().then(() => groups.forEach(renderTabs))
 const firstGroup = createGroup(0, makeBuffer(null, ""))
 setFocused(firstGroup)
 firstGroup.view.focus()
+
+interface LaunchPath {
+  path: string
+  is_dir: boolean
+}
+
+/** Open the files and the folder given on the command line, then load settings that depend on them. */
+async function startup(): Promise<void> {
+  const paths = await invoke<LaunchPath[]>("launch_paths")
+  const dirs = paths.filter((p) => p.is_dir)
+  if (dirs.length > 1) showErrorToUser(`Only one folder can be opened; ignoring ${dirs.slice(1).map((d) => d.path).join(", ")}`)
+  if (dirs.length > 0) workspace = dirs[0].path
+  setOwoEnabled((await loadSettings(workspace))["owoify.enabled"])
+  await loadTextReplace()
+  for (const p of paths.filter((p) => !p.is_dir)) await openPath(p.path)
+  setFocused(focused)
+  refreshAllViews()
+}
+void startup()
+window.addEventListener("focus", () => void loadTextReplace())
 
 // Exposed so tests can inspect the editor.
 ;(window as unknown as { __editor: unknown }).__editor = {

@@ -10,6 +10,29 @@ fn write_text(path: String, contents: String) -> Result<(), String> {
     std::fs::write(&path, contents).map_err(|e| format!("{path}: {e}"))
 }
 
+#[derive(serde::Serialize)]
+struct LaunchPath {
+    path: String,
+    is_dir: bool,
+}
+
+/// Files and folders given on the command line (flags starting with "-" are skipped).
+#[tauri::command]
+fn launch_paths() -> Result<Vec<LaunchPath>, String> {
+    let mut out = Vec::new();
+    for arg in std::env::args().skip(1) {
+        if arg.starts_with('-') {
+            continue;
+        }
+        let path = std::fs::canonicalize(&arg).map_err(|e| format!("{arg}: {e}"))?;
+        out.push(LaunchPath {
+            is_dir: path.is_dir(),
+            path: path.to_string_lossy().into_owned(),
+        });
+    }
+    Ok(out)
+}
+
 /// Contents of a file, or None when it does not exist.
 #[tauri::command]
 fn read_text_if_exists(path: String) -> Result<Option<String>, String> {
@@ -96,7 +119,7 @@ fn run_formatter(program: String, args: Vec<String>, input: String) -> Result<St
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .invoke_handler(tauri::generate_handler![read_text, write_text, run_formatter, list_files, read_text_if_exists, read_data_url])
+        .invoke_handler(tauri::generate_handler![read_text, write_text, run_formatter, list_files, launch_paths, read_text_if_exists, read_data_url])
         .run(tauri::generate_context!())
         .expect("error while running void-editor");
 }

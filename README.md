@@ -51,3 +51,16 @@ settings.json (global or `<workspace>/.void/settings.json`):
       "autoregex.onSave": true
     }
 Alt+Shift+G runs the steps for the file's extension in the listed order. Steps are "autoregex", "pybrace", or a key of formatterDefs.
+
+## Launch arguments
+
+`void-editor path/to/folder_or_file [more files...]` — the first directory becomes the workspace, files are opened as tabs. During development: `cargo tauri dev -- -- <path>`, or run the built binary directly.
+
+## Text replace and owoify
+
+- `textreplace.json` (flat `{"KEY": "replacement"}`) is read from `<configDir>/textreplace.json` and `<workspace>/textreplace.json`; the workspace file wins. Replacements are display-only (the file is unchanged); longer keys win. It reloads on window focus and on saving the file. Commands: "Text Replace: Reload", "Text Replace: Open / Create textreplace.json".
+- Owoify is display-only too, on by default; toggle with the "Owoify: Toggle" command or the `"owoify.enabled"` setting. Lines over 2000 characters are skipped, and words inside textreplace matches are left alone.
+
+## Focus
+
+Hovering a split focuses it (unless the palette is open).

@@ -66,3 +66,5 @@ body {
 .cm-lintRange-warning { background-image: none; text-decoration: underline wavy #ffcc00; }
 .cm-lintRange-error { background-image: none; text-decoration: underline wavy #ff4d9f; }
 .cm-lintRange-info { background-image: none; text-decoration: underline wavy #50c8ff; }
+
+.owo-text, .textreplace-text { white-space: pre; }

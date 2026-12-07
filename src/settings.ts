@@ -13,6 +13,8 @@ export interface Settings {
   formatterDefs: Record<string, FormatterDef>
   /** Apply the auto-regex rules whenever a file is saved. */
   "autoregex.onSave": boolean
+  /** Show text owoified (display only). */
+  "owoify.enabled": boolean
 }
 
 const BUILT_IN: Settings = {
@@ -32,6 +34,7 @@ const BUILT_IN: Settings = {
     ruff: { program: "ruff", args: ["format", "--stdin-filename", "{file}", "-"] },
   },
   "autoregex.onSave": true,
+  "owoify.enabled": true,
 }
 
 async function readJson(path: string): Promise<Partial<Settings> | null> {
@@ -61,6 +64,7 @@ export async function loadSettings(workspace: string | null): Promise<Settings> 
     formatters: { ...BUILT_IN.formatters },
     formatterDefs: { ...BUILT_IN.formatterDefs },
     "autoregex.onSave": BUILT_IN["autoregex.onSave"],
+    "owoify.enabled": BUILT_IN["owoify.enabled"],
   }
   for (const layer of layers) {
     if (!layer) continue
@@ -68,6 +72,7 @@ export async function loadSettings(workspace: string | null): Promise<Settings> 
     Object.assign(out.formatters, layer.formatters)
     Object.assign(out.formatterDefs, layer.formatterDefs)
     if (layer["autoregex.onSave"] !== undefined) out["autoregex.onSave"] = layer["autoregex.onSave"]
+    if (layer["owoify.enabled"] !== undefined) out["owoify.enabled"] = layer["owoify.enabled"]
   }
   return out
 }
