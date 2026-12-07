@@ -97,6 +97,7 @@ In settings: `"background.image": "/path/bg.png"`, `"background.sticker": "/path
 - Ctrl+X with nothing selected cuts the whole line (newline included) to the clipboard; Ctrl+D deletes it.
 - Typing `(`, `[`, `{`, `"`, `'` or a backtick over a selection wraps it.
 - Terminal: Ctrl+C (or Ctrl+Shift+C) copies when text is selected; with no selection Ctrl+C interrupts the command.
+- Formatters in `formatterDefs` must read stdin and print to stdout (an empty result for a non-empty file is rejected). nixfmt: `{ "program": "nixfmt", "args": ["--filename", "{file}", "-"] }`.
 - `nix run . -- path/to/file_or_folder` builds and runs the packaged editor (`nix build` gives `./result/bin/void-editor`); `nix develop` gives the dev shell. The package has one placeholder hash (`npmDeps`, `lib.fakeHash`): run `nix build` once, copy the `got:` hash from the error into `flake.nix`. If you change `package-lock.json`, repeat. Cargo dependencies come from `src-tauri/Cargo.lock` (keep it committed and in sync).
 
 ## More keys

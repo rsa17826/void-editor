@@ -70,7 +70,7 @@
         npmDeps = pkgs.fetchNpmDeps {
           name = "${finalAttrs.pname}-${finalAttrs.version}-npm-deps";
           inherit (finalAttrs) src;
-          hash = pkgs.lib.fakeHash;
+          hash = "sha256-hobw+bMiBxlSdY2MZCaxFGQAuWbDojb/X5L4fL9kHhU=";
         };
 
         nativeBuildInputs = with pkgs; [
@@ -87,7 +87,16 @@
         # Language server, formatter and the NVIDIA + Wayland blank-window workaround.
         preFixup = ''
           gappsWrapperArgs+=(
-            --prefix PATH : ${pkgs.lib.makeBinPath (with pkgs; [ gopls go ruff ])}
+            --prefix PATH : ${
+              pkgs.lib.makeBinPath (
+                with pkgs;
+                [
+                  gopls
+                  go
+                  ruff
+                ]
+              )
+            }
             --set WEBKIT_DISABLE_DMABUF_RENDERER 1
           )
         '';

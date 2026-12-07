@@ -25,11 +25,18 @@ export async function runFormatters(
       if (!def) {
         throw new Error(`Unknown formatter "${step}" for .${ext}: add it to "formatterDefs" in settings.json`)
       }
-      text = await invoke<string>("run_formatter", {
+      const out = await invoke<string>("run_formatter", {
         program: def.program,
         args: def.args.map((a) => a.replace("{file}", path)),
         input: text,
       })
+      // A formatter that edits the file in place (instead of reading stdin and printing to stdout) prints nothing.
+      if (out === "" && text.trim() !== "") {
+        throw new Error(
+          `Formatter "${step}" printed nothing for a non-empty file. It must read stdin and write the result to stdout (for nixfmt: ["--filename", "{file}", "-"]).`,
+        )
+      }
+      text = out
     }
   }
   return text

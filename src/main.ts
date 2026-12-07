@@ -55,6 +55,7 @@ import { runFormatters } from "./format.ts"
 import { runAutoRegex } from "./autoregex-io.ts"
 import { forceLinting, linter, lintGutter } from "@codemirror/lint"
 import { go } from "@codemirror/lang-go"
+import { json } from "@codemirror/lang-json"
 import { acceptCompletion, autocompletion, type Completion, type CompletionContext } from "@codemirror/autocomplete"
 import { hoverTooltip } from "@codemirror/view"
 import { pairSelectOnDoubleClick } from "./pairselect.ts"
@@ -124,6 +125,7 @@ const languageSlot = new Compartment()
 function languageFor(path: string | null) {
   if (path === null || path.endsWith(".py")) return [python(), pybraceExtension]
   if (path.endsWith(".go")) return [go()]
+  if (/\.(json|jsonc|jsonl)$/.test(path)) return [json()]
   return []
 }
 
