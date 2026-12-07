@@ -1,6 +1,6 @@
 import { type Extension, type Range } from "@codemirror/state"
 import { Decoration, type DecorationSet, EditorView, ViewPlugin, type ViewUpdate } from "@codemirror/view"
-import { needsRebuild, replacementsIn, TextWidget, visibleLines } from "./textreplace.ts"
+import { needsRebuild, replacementsIn, TextWidget, visibleLines, widgetClass } from "./textreplace.ts"
 
 // Port of the owoify (vscodeowotest) extension. The word transformation below is copied unchanged.
 
@@ -214,7 +214,7 @@ function build(view: EditorView): DecorationSet {
       if (reserved.some((r) => r.from < end && r.to > start)) continue
       for (const op of diffOps(original, transformed)) {
         const from = line.from + start + op.i
-        const widget = op.text ? new TextWidget(op.text, "owo-text") : undefined
+        const widget = op.text ? new TextWidget(op.text, widgetClass(view, from, from + op.del, "owo-text")) : undefined
         if (op.del > 0) ranges.push(Decoration.replace({ widget }).range(from, from + op.del))
         else if (widget) ranges.push(Decoration.widget({ widget, side: -1 }).range(from))
       }

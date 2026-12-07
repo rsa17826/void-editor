@@ -55,11 +55,15 @@ class Server {
       rootUri: pathToUri(root),
       workspaceFolders: [{ uri: pathToUri(root), name: root.split("/").pop() }],
       capabilities: {
+        workspace: { workspaceEdit: { documentChanges: false } },
         textDocument: {
           synchronization: { didSave: true },
           publishDiagnostics: { versionSupport: true },
           definition: { linkSupport: false },
           references: {},
+          hover: { contentFormat: ["markdown", "plaintext"] },
+          rename: {},
+          completion: { completionItem: { snippetSupport: false } },
         },
       },
     }, true)
@@ -185,6 +189,13 @@ export class LspManager {
     if (!d) return []
     if (d.version !== undefined && d.version !== this.versions.get(uri)) return null
     return d.items
+  }
+
+  /** Any request on the server that handles `path`. */
+  call(method: string, path: string, root: string, params: unknown): Promise<any> {
+    const s = this.serverFor(path, root)
+    if (!s) throw new Error(`no language server configured for ${path}`)
+    return s.request(method, params)
   }
 
   async locations(

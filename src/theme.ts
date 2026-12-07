@@ -25,6 +25,22 @@ const c = {
   variable: "#ddd4ff",
 }
 
+export const voidHighlight = HighlightStyle.define([
+      { tag: t.comment, color: c.comment, fontStyle: "italic" },
+      { tag: [t.keyword, t.controlKeyword, t.moduleKeyword], color: c.violet, fontStyle: "italic" },
+      { tag: [t.string, t.special(t.string)], color: c.pink },
+      { tag: [t.number, t.bool, t.null], color: c.purple },
+      { tag: t.function(t.variableName), color: c.blue },
+      { tag: t.definition(t.function(t.variableName)), color: c.blue },
+      { tag: [t.className, t.typeName], color: c.magenta },
+      { tag: t.definition(t.className), color: c.magenta },
+      { tag: t.standard(t.variableName), color: c.cyan },
+      { tag: [t.variableName, t.propertyName], color: c.variable },
+      { tag: [t.operator, t.operatorKeyword], color: c.rose },
+      { tag: [t.punctuation, t.bracket], color: c.fgMute },
+  { tag: t.self, color: c.sky, fontStyle: "italic" },
+])
+
 export const voidTheme: Extension = [
   EditorView.theme(
     {
@@ -41,7 +57,7 @@ export const voidTheme: Extension = [
         color: "#3a2e55",
         border: "none",
       },
-      ".cm-activeLine": { backgroundColor: c.bgAlt },
+      ".cm-activeLine": { backgroundColor: "#7860a814" },
       ".cm-activeLineGutter": {
         backgroundColor: c.bgAlt,
         color: "#7c5aaa",
@@ -53,6 +69,7 @@ export const voidTheme: Extension = [
         color: c.fg,
         border: `1px solid ${c.border}`,
       },
+      ".cm-selectionMatch": { backgroundColor: "#4a287899" },
       ".cm-searchMatch": { backgroundColor: "#4a287855" },
       ".cm-searchMatch.cm-searchMatch-selected": {
         backgroundColor: "#cc55ff66",
@@ -64,21 +81,5 @@ export const voidTheme: Extension = [
     },
     { dark: true },
   ),
-  syntaxHighlighting(
-    HighlightStyle.define([
-      { tag: t.comment, color: c.comment, fontStyle: "italic" },
-      { tag: [t.keyword, t.controlKeyword, t.moduleKeyword], color: c.violet, fontStyle: "italic" },
-      { tag: [t.string, t.special(t.string)], color: c.pink },
-      { tag: [t.number, t.bool, t.null], color: c.purple },
-      { tag: t.function(t.variableName), color: c.blue },
-      { tag: t.definition(t.function(t.variableName)), color: c.blue },
-      { tag: [t.className, t.typeName], color: c.magenta },
-      { tag: t.definition(t.className), color: c.magenta },
-      { tag: t.standard(t.variableName), color: c.cyan },
-      { tag: [t.variableName, t.propertyName], color: c.variable },
-      { tag: [t.operator, t.operatorKeyword], color: c.rose },
-      { tag: [t.punctuation, t.bracket], color: c.fgMute },
-      { tag: t.self, color: c.sky, fontStyle: "italic" },
-    ]),
-  ),
+  syntaxHighlighting(voidHighlight),
 ]

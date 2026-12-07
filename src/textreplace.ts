@@ -1,4 +1,7 @@
 import { type Extension, type Range, StateEffect } from "@codemirror/state"
+import { syntaxTree } from "@codemirror/language"
+import { highlightTree } from "@lezer/highlight"
+import { voidHighlight } from "./theme.ts"
 import { Decoration, type DecorationSet, EditorView, ViewPlugin, type ViewUpdate, WidgetType } from "@codemirror/view"
 
 // Port of the textreplace extension: textreplace.json maps literal text to what is shown instead.
@@ -84,10 +87,32 @@ export function visibleLines(view: EditorView): number[] {
   return out
 }
 
+/** Syntax-highlight class at `pos`, so a widget standing in for text keeps that text's colour. */
+export function highlightClassAt(view: EditorView, pos: number): string {
+  let cls = ""
+  const end = Math.min(pos + 1, view.state.doc.length)
+  highlightTree(syntaxTree(view.state), voidHighlight, (from, to, c) => {
+    if (from <= pos && pos < to) cls = c
+  }, pos, end)
+  return cls
+}
+
+/** CSS classes for a widget replacing doc[from, to]: base + syntax colour + selection-match highlight. */
+export function widgetClass(view: EditorView, from: number, to: number, base: string): string {
+  let cls = `${base} ${highlightClassAt(view, from)}`
+  const sel = view.state.selection.main
+  if (!sel.empty && (to <= sel.from || from >= sel.to)) {
+    const selected = view.state.sliceDoc(sel.from, sel.to)
+    if (!selected.includes("\n") && view.state.sliceDoc(from, to) === selected) cls += " cm-selectionMatch"
+  }
+  return cls
+}
+
 /** True if a rebuild is needed after this update. */
 export function needsRebuild(u: ViewUpdate): boolean {
   return (
     u.docChanged ||
+    u.selectionSet ||
     u.viewportChanged ||
     u.startState.doc !== u.state.doc ||
     u.transactions.some((t) => t.effects.some((e) => e.is(refreshDecorations)))
@@ -100,7 +125,7 @@ function build(view: EditorView): DecorationSet {
     const line = view.state.doc.line(n)
     for (const r of replacementsIn(line.text)) {
       ranges.push(
-        Decoration.replace({ widget: new TextWidget(r.text, "textreplace-text") }).range(line.from + r.from, line.from + r.to),
+        Decoration.replace({ widget: new TextWidget(r.text, widgetClass(view, line.from + r.from, line.from + r.to, "textreplace-text")) }).range(line.from + r.from, line.from + r.to),
       )
     }
   }

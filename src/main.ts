@@ -49,7 +49,9 @@ import { runFormatters } from "./format.ts"
 import { runAutoRegex } from "./autoregex-io.ts"
 import { forceLinting, linter, lintGutter } from "@codemirror/lint"
 import { go } from "@codemirror/lang-go"
-import { LspManager, type LspLocation } from "./lsp.ts"
+import { acceptCompletion, autocompletion, type Completion, type CompletionContext } from "@codemirror/autocomplete"
+import { hoverTooltip } from "@codemirror/view"
+import { LspManager, pathToUri, uriToPath, type LspLocation } from "./lsp.ts"
 import { voidTheme } from "./theme.ts"
 import { formatPython, pybraceExtension, pybraceField } from "./pybrace.ts"
 import {
@@ -133,14 +135,34 @@ async function gotoLocation(loc: LspLocation): Promise<void> {
   const view = focused.view
   const doc = view.state.doc
   const at = (p: { line: number; character: number }) => doc.line(p.line + 1).from + p.character
-  view.dispatch({ selection: { anchor: at(loc.range.start), head: at(loc.range.end) }, scrollIntoView: true })
+  const from = at(loc.range.start)
+  view.dispatch({ selection: { anchor: from, head: at(loc.range.end) } })
+  // Only scroll when the target is outside the middle 66% of the viewport; then centre it.
+  view.requestMeasure({
+    read: () => {
+      const top = view.lineBlockAt(from).top
+      const h = view.scrollDOM.clientHeight
+      const rel = top - view.scrollDOM.scrollTop
+      return rel >= h * 0.17 && rel <= h * 0.83 ? null : top - h / 2
+    },
+    write: (target) => {
+      if (target !== null) view.scrollDOM.scrollTop = Math.max(0, target)
+    },
+  })
   view.focus()
 }
 
 async function lspLookup(method: "textDocument/definition" | "textDocument/references"): Promise<void> {
   const path = focused.active.path
   if (path === null) throw new Error("save the file first: language servers need a file path")
-  const locs = await lsp.locations(method, path, lspRoot(path), lspPosition(focused.view))
+  const pos = lspPosition(focused.view)
+  const locs = await lsp.locations(method, path, lspRoot(path), pos)
+  const onSelf = (l: LspLocation) =>
+    l.path === path &&
+    (l.range.start.line < pos.line || (l.range.start.line === pos.line && l.range.start.character <= pos.character)) &&
+    (l.range.end.line > pos.line || (l.range.end.line === pos.line && l.range.end.character >= pos.character))
+  // Already on the definition: show the references instead of jumping to itself.
+  if (method === "textDocument/definition" && locs.length > 0 && locs.some(onSelf)) return lspLookup("textDocument/references")
   if (locs.length === 0) return showErrorToUser(method === "textDocument/definition" ? "No definition found" : "No references found")
   if (locs.length === 1) return gotoLocation(locs[0])
   const rel = (p: string) => (workspace !== null && p.startsWith(workspace + "/") ? p.slice(workspace.length + 1) : p)
@@ -154,6 +176,126 @@ async function lspLookup(method: "textDocument/definition" | "textDocument/refer
     items.push({ label: `${rel(l.path)}:${l.range.start.line + 1}  ${await textOf(l)}`, path: l.path, run: () => gotoLocation(l) })
   }
   showPicker(items, method === "textDocument/definition" ? "Definitions" : "References")
+}
+
+// ---- Hover, completion, rename ----------------------------------------------------
+function docPos(view: EditorView, p: { line: number; character: number }): number {
+  return view.state.doc.line(p.line + 1).from + p.character
+}
+
+function hoverText(contents: any): string {
+  if (typeof contents === "string") return contents
+  if (Array.isArray(contents)) return contents.map(hoverText).join("\n\n")
+  if (typeof contents.value === "string") {
+    return contents.language ? "```\n" + contents.value + "\n```" : contents.value
+  }
+  throw new Error("unsupported hover contents: " + JSON.stringify(contents))
+}
+
+/** Tiny markdown subset: ``` fenced code, everything else plain text. */
+function renderHover(text: string): HTMLElement {
+  const root = document.createElement("div")
+  root.className = "hover-info"
+  text.split("```").forEach((part, i) => {
+    if (i % 2 === 1) {
+      const pre = document.createElement("pre")
+      pre.textContent = part.replace(/^[^\n]*\n/, "").trimEnd()
+      root.append(pre)
+    } else if (part.trim() !== "") {
+      const p = document.createElement("div")
+      p.className = "hover-text"
+      p.textContent = part.trim().replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+      root.append(p)
+    }
+  })
+  return root
+}
+
+const lspHover = hoverTooltip(async (view, pos) => {
+  const path = groupOfView(view).active.path
+  if (path === null || !lsp.handles(path)) return null
+  const line = view.state.doc.lineAt(pos)
+  const res = await lsp.call("textDocument/hover", path, lspRoot(path), {
+    textDocument: { uri: pathToUri(path) },
+    position: { line: line.number - 1, character: pos - line.from },
+  })
+  if (res === null) return null
+  const text = hoverText(res.contents)
+  if (text.trim() === "") return null
+  const word = view.state.wordAt(pos)
+  const from = res.range ? docPos(view, res.range.start) : (word?.from ?? pos)
+  const to = res.range ? docPos(view, res.range.end) : (word?.to ?? pos)
+  return { pos: from, end: to, above: true, create: () => ({ dom: renderHover(text) }) }
+})
+
+const COMPLETION_TYPES: Record<number, string> = {
+  2: "method", 3: "function", 4: "function", 5: "property", 6: "variable", 7: "class", 8: "interface",
+  9: "namespace", 10: "property", 13: "enum", 14: "keyword", 20: "enum", 21: "constant", 22: "class", 25: "type",
+}
+
+async function lspComplete(ctx: CompletionContext) {
+  const path = groupOfView(ctx.view!).active.path
+  if (path === null || !lsp.handles(path)) return null
+  const word = ctx.matchBefore(/\w*/)!
+  const prev = word.from > 0 ? ctx.state.sliceDoc(word.from - 1, word.from) : ""
+  if (!ctx.explicit && word.from === word.to && prev !== ".") return null
+  const line = ctx.state.doc.lineAt(ctx.pos)
+  const res = await lsp.call("textDocument/completion", path, lspRoot(path), {
+    textDocument: { uri: pathToUri(path) },
+    position: { line: line.number - 1, character: ctx.pos - line.from },
+    context: { triggerKind: 1 },
+  })
+  if (res === null) return null
+  const items: any[] = Array.isArray(res) ? res : res.items
+  if (items.length === 0) return null
+  const first = items.find((i) => i.textEdit?.range)
+  const from = first ? docPos(ctx.view!, (first.textEdit.range ?? first.textEdit.insert).start) : word.from
+  const options: Completion[] = items.map((i) => ({
+    label: i.label,
+    detail: i.detail,
+    type: COMPLETION_TYPES[i.kind],
+    apply: i.textEdit?.newText ?? i.insertText ?? i.label,
+  }))
+  // The server already filtered and ranked; keep its order and ask again on every keystroke.
+  return { from, options, filter: false }
+}
+
+async function promptText(placeholder: string, initial: string): Promise<string | null> {
+  return new Promise((resolve) => {
+    promptResolve = resolve
+    pickerItems = []
+    paletteInput.placeholder = placeholder
+    paletteEl.hidden = false
+    paletteInput.value = initial
+    renderPicker()
+    paletteInput.focus()
+    paletteInput.select()
+  })
+}
+
+async function renameSymbol(): Promise<void> {
+  const view = focused.view
+  const path = focused.active.path
+  if (path === null) throw new Error("save the file first: language servers need a file path")
+  const word = view.state.wordAt(view.state.selection.main.head)
+  if (!word) return showErrorToUser("Put the cursor on a token to rename it")
+  const name = await promptText("New name", view.state.sliceDoc(word.from, word.to))
+  if (name === null || name === "" || name === view.state.sliceDoc(word.from, word.to)) return
+  const res = await lsp.call("textDocument/rename", path, lspRoot(path), {
+    textDocument: { uri: pathToUri(path) },
+    position: lspPosition(view),
+    newName: name,
+  })
+  if (res === null) return showErrorToUser("Cannot rename here")
+  if (!res.changes) throw new Error("rename: server returned no `changes`: " + JSON.stringify(res))
+  for (const [uri, edits] of Object.entries<any[]>(res.changes)) {
+    await openPath(uriToPath(uri))
+    const v = focused.view
+    v.dispatch({
+      changes: edits.map((e) => ({ from: docPos(v, e.range.start), to: docPos(v, e.range.end), insert: e.newText })),
+    })
+  }
+  await openPath(path)
 }
 
 // ---- Search toggles (Alt+R / Alt+W / Alt+C) ---------------------------------
@@ -221,6 +363,7 @@ const vscodeKeys: KeyBinding[] = [
   { key: "Mod-Shift-i", run: formatPython },
   { key: "Mod-Shift-p", run: () => (showPicker(commands, "Type a command"), true), preventDefault: true },
   { key: "Mod-l", run: selectLine },
+  { key: "F2", run: run(renameSymbol), preventDefault: true },
   { key: "F12", run: run(() => lspLookup("textDocument/definition")), preventDefault: true },
   { key: "Shift-F12", run: run(() => lspLookup("textDocument/references")), preventDefault: true },
 ]
@@ -241,6 +384,7 @@ const commands: Item[] = [
   { label: "View: Focus Left Split", run: () => focusGroup(-1) },
   { label: "View: Focus Right Split", run: () => focusGroup(1) },
   { label: "Owoify: Toggle", run: toggleOwo },
+  { label: "Rename Symbol (F2)", run: renameSymbol },
   { label: "Go to Definition (F12)", run: () => lspLookup("textDocument/definition") },
   { label: "Find All References (Shift+F12)", run: () => lspLookup("textDocument/references") },
   { label: "Text Replace: Reload textreplace.json", run: loadTextReplace },
@@ -275,6 +419,9 @@ function makeState(doc: string, path: string | null): EditorState {
       EditorState.allowMultipleSelections.of(true),
       // Ctrl+click (and drag) adds a new cursor / selection range.
       EditorView.clickAddsSelectionRange.of((e) => e.ctrlKey),
+      Prec.highest(keymap.of([{ key: "Tab", run: acceptCompletion }])),
+      autocompletion({ override: [lspComplete] }),
+      lspHover,
       keymap.of([indentWithTab, ...searchKeymap, ...historyKeymap, ...defaultKeymap]),
       voidTheme,
       languageSlot.of(languageFor(path)),
@@ -781,6 +928,7 @@ const paletteInput = document.getElementById("palette-input") as HTMLInputElemen
 const paletteList = document.getElementById("palette-list")!
 let pickerItems: Item[] = []
 let pickerMatches: Item[] = []
+let promptResolve: ((v: string | null) => void) | null = null
 let pickerIndex = 0
 
 /** Subsequence match; higher is better, -1 means no match. */
@@ -855,10 +1003,22 @@ function runPicker(item: Item): void {
 }
 
 paletteInput.addEventListener("input", () => {
+  if (promptResolve) return
   pickerIndex = 0
   renderPicker()
 })
 paletteInput.addEventListener("keydown", (e) => {
+  if (promptResolve) {
+    const done = promptResolve
+    if (e.key === "Enter" || e.key === "Escape") {
+      promptResolve = null
+      const value = e.key === "Enter" ? paletteInput.value : null
+      hidePicker()
+      done(value)
+      e.preventDefault()
+    }
+    return
+  }
   if (e.key === "Escape") hidePicker()
   else if (e.key === "ArrowDown") {
     pickerIndex = Math.min(pickerIndex + 1, pickerMatches.length - 1)
@@ -874,6 +1034,11 @@ paletteInput.addEventListener("keydown", (e) => {
   }
 })
 paletteInput.addEventListener("blur", () => {
+  if (promptResolve) {
+    const done = promptResolve
+    promptResolve = null
+    done(null)
+  }
   paletteEl.hidden = true
 })
 
