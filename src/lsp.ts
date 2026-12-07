@@ -47,6 +47,7 @@ class Server {
     readonly def: LspDef,
     root: string,
     private onDiagnostics: (uri: string) => void,
+    private onApplyEdit: (edit: any) => Promise<void>,
   ) {
     this.ready = this.init(root)
   }
@@ -58,7 +59,7 @@ class Server {
       rootUri: pathToUri(root),
       workspaceFolders: [{ uri: pathToUri(root), name: root.split("/").pop() }],
       capabilities: {
-        workspace: { workspaceEdit: { documentChanges: false } },
+        workspace: { workspaceEdit: { documentChanges: false }, applyEdit: true },
         textDocument: {
           synchronization: { didSave: true },
           publishDiagnostics: { versionSupport: true, tagSupport: { valueSet: [1, 2] } },
@@ -76,6 +77,15 @@ class Server {
           references: {},
           hover: { contentFormat: ["markdown", "plaintext"] },
           rename: {},
+          codeAction: {
+            codeActionLiteralSupport: {
+              codeActionKind: {
+                valueSet: ["quickfix", "refactor", "refactor.extract", "refactor.inline", "refactor.rewrite", "source", "source.organizeImports"],
+              },
+            },
+            dataSupport: true,
+            resolveSupport: { properties: ["edit"] },
+          },
           completion: { completionItem: { snippetSupport: false } },
         },
       },
@@ -95,6 +105,11 @@ class Server {
     } else if (msg.method === "textDocument/publishDiagnostics") {
       this.diagnostics.set(msg.params.uri, { version: msg.params.version, items: msg.params.diagnostics })
       this.onDiagnostics(msg.params.uri)
+    } else if (msg.method === "workspace/applyEdit") {
+      this.onApplyEdit(msg.params.edit).then(
+        () => this.send({ jsonrpc: "2.0", id: msg.id, result: { applied: true } }),
+        (e: Error) => this.send({ jsonrpc: "2.0", id: msg.id, result: { applied: false, failureReason: e.message } }),
+      )
     } else if (msg.id !== undefined) {
       // Server -> client request we do not implement: answer so the server does not wait forever.
       void this.send({ jsonrpc: "2.0", id: msg.id, result: null })
@@ -127,6 +142,8 @@ export class LspManager {
   private versions = new Map<string, number>() // uri -> version
   private defs: Record<string, LspDef> = {}
   onDiagnostics: (path: string) => void = () => {}
+  /** Applies a WorkspaceEdit the server asks for (workspace/applyEdit). */
+  onApplyEdit: (edit: any) => Promise<void> = () => Promise.reject(new Error("no workspace edit handler"))
 
   constructor() {
     void listen<{ id: string; message: string }>("lsp-message", (e) => {
@@ -151,7 +168,7 @@ export class LspManager {
     const id = `${name}:${root}`
     let s = this.servers.get(id)
     if (!s) {
-      s = new Server(id, def, root, (uri) => this.onDiagnostics(uriToPath(uri)))
+      s = new Server(id, def, root, (uri) => this.onDiagnostics(uriToPath(uri)), (edit) => this.onApplyEdit(edit))
       this.servers.set(id, s)
     }
     return s

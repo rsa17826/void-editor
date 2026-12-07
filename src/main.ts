@@ -468,6 +468,73 @@ async function promptText(placeholder: string, initial: string): Promise<string 
   })
 }
 
+/** Apply an LSP WorkspaceEdit (`changes` or `documentChanges`); edited files stay open as unsaved buffers. */
+async function applyWorkspaceEdit(edit: any): Promise<void> {
+  const perFile: [string, any[]][] = []
+  if (edit.changes) for (const [uri, edits] of Object.entries<any[]>(edit.changes)) perFile.push([uriToPath(uri), edits])
+  for (const dc of edit.documentChanges ?? []) {
+    if (!dc.textDocument) throw new Error(`workspace edit operation "${dc.kind}" is not supported`)
+    perFile.push([uriToPath(dc.textDocument.uri), dc.edits])
+  }
+  const origin = focused.active.path
+  for (const [path, edits] of perFile) {
+    const shown = groups.find((g) => g.active.path === path)
+    if (!shown) await openPath(path)
+    const v = (shown ?? focused).view
+    v.dispatch({
+      changes: edits.map((e) => ({ from: docPos(v, e.range.start), to: docPos(v, e.range.end), insert: e.newText })),
+    })
+  }
+  if (origin !== null && focused.active.path !== origin) await openPath(origin)
+}
+
+lsp.onApplyEdit = async (edit) => {
+  try {
+    await applyWorkspaceEdit(edit)
+  } catch (e) {
+    showErrorToUser((e as Error).message)
+    throw e
+  }
+}
+
+async function codeActions(): Promise<void> {
+  const view = focused.view
+  const path = focused.active.path
+  if (path === null) throw new Error("save the file first: language servers need a file path")
+  const sel = view.state.selection.main
+  const pos = (offset: number) => {
+    const l = view.state.doc.lineAt(offset)
+    return { line: l.number - 1, character: offset - l.from }
+  }
+  const range = { start: pos(sel.from), end: pos(sel.to) }
+  const before = (a: { line: number; character: number }, b: { line: number; character: number }) =>
+    a.line < b.line || (a.line === b.line && a.character <= b.character)
+  const diagnostics = (lsp.diagnosticsFor(path, lspRoot(path)) ?? []).filter(
+    (d) => before(d.range.start, range.end) && before(range.start, d.range.end),
+  )
+  const actions: any[] | null = await lsp.call("textDocument/codeAction", path, lspRoot(path), {
+    textDocument: { uri: pathToUri(path) },
+    range,
+    context: { diagnostics, triggerKind: 1 },
+  })
+  if (!actions || actions.length === 0) return showErrorToUser("No code actions here")
+  const run = async (action: any) => {
+    if (typeof action.command === "string") return execServerCommand(path, action) // a bare Command
+    let a = action
+    if (!a.edit && a.data !== undefined) a = await lsp.call("codeAction/resolve", path, lspRoot(path), a)
+    if (a.edit) await applyWorkspaceEdit(a.edit)
+    if (a.command) await execServerCommand(path, a.command)
+  }
+  showPicker(
+    actions.map((a) => ({ label: a.title, run: () => run(a) })),
+    "Code actions",
+  )
+}
+
+async function execServerCommand(path: string, cmd: { command: string; arguments?: unknown[] }): Promise<void> {
+  await lsp.call("workspace/executeCommand", path, lspRoot(path), { command: cmd.command, arguments: cmd.arguments })
+}
+
 async function renameSymbol(): Promise<void> {
   const view = focused.view
   const path = focused.active.path
@@ -482,15 +549,7 @@ async function renameSymbol(): Promise<void> {
     newName: name,
   })
   if (res === null) return showErrorToUser("Cannot rename here")
-  if (!res.changes) throw new Error("rename: server returned no `changes`: " + JSON.stringify(res))
-  for (const [uri, edits] of Object.entries<any[]>(res.changes)) {
-    await openPath(uriToPath(uri))
-    const v = focused.view
-    v.dispatch({
-      changes: edits.map((e) => ({ from: docPos(v, e.range.start), to: docPos(v, e.range.end), insert: e.newText })),
-    })
-  }
-  await openPath(path)
+  await applyWorkspaceEdit(res)
 }
 
 // ---- Search toggles (Alt+R / Alt+W / Alt+C) ---------------------------------
@@ -564,6 +623,8 @@ const vscodeKeys: KeyBinding[] = [
   { key: "Mod-u", run: run(() => navGo(-1)), preventDefault: true },
   { key: "Mod-Shift-u", run: run(() => navGo(1)), preventDefault: true },
   { key: "Mod-n", run: run(newFile), preventDefault: true },
+  { key: "Mod-.", run: run(codeActions), preventDefault: true },
+  { key: "Mod-,", run: run(openSettingsFile), preventDefault: true },
   { key: "F2", run: run(renameSymbol), preventDefault: true },
   { key: "F12", run: run(() => lspLookup("textDocument/definition")), preventDefault: true },
   { key: "Shift-F12", run: run(() => lspLookup("textDocument/references")), preventDefault: true },
@@ -591,6 +652,8 @@ const commands: Item[] = [
   { label: "New File (Ctrl+N)", run: newFile },
   { label: "Navigate Back", run: () => navGo(-1) },
   { label: "Navigate Forward", run: () => navGo(1) },
+  { label: "Code Actions (Ctrl+.)", run: codeActions },
+  { label: "Open Settings (Ctrl+,)", run: openSettingsFile },
   { label: "Rename Symbol (F2)", run: renameSymbol },
   { label: "Go to Definition (F12)", run: () => lspLookup("textDocument/definition") },
   { label: "Find All References (Shift+F12)", run: () => lspLookup("textDocument/references") },
@@ -941,6 +1004,7 @@ async function openPath(path: string): Promise<void> {
     g.buffers.splice(g.buffers.indexOf(pristine), 1)
   }
   if (!other && lsp.handles(path)) lsp.open(path, lspRoot(path), text)
+  if (!other) await noteMtime(path)
   const buf = makeBuffer(path, text)
   buf.dirty = other?.dirty ?? false
   g.buffers.push(buf)
@@ -990,6 +1054,7 @@ async function saveFile(forceAs = false): Promise<void> {
     }
   }
   await invoke("write_text", { path, contents })
+  await noteMtime(path)
   if (lsp.handles(path)) {
     if (path !== buf.path) lsp.open(path, lspRoot(path), contents)
     else lsp.save(path, lspRoot(path), contents)
@@ -1010,6 +1075,7 @@ async function saveFile(forceAs = false): Promise<void> {
   groups.forEach(renderTabs)
   setFocused(g)
   if (baseName(path) === "textreplace.json") await loadTextReplace()
+  if (path === (await configSettingsPath()) || path.endsWith("/.void/settings.json")) await applySettings()
 }
 
 async function confirmDiscard(count: number): Promise<boolean> {
@@ -1052,7 +1118,7 @@ function cycle(dir: 1 | -1): void {
 }
 
 /** Replace `before` with `after` in the view, touching only the part that changed so cursors stay put. */
-function replaceChanged(view: EditorView, before: string, after: string): void {
+function diffChange(before: string, after: string): { from: number; to: number; insert: string } {
   let start = 0
   while (start < before.length && start < after.length && before[start] === after[start]) start++
   let endB = before.length
@@ -1061,10 +1127,11 @@ function replaceChanged(view: EditorView, before: string, after: string): void {
     endB--
     endA--
   }
-  view.dispatch({
-    changes: { from: start, to: endB, insert: after.slice(start, endA) },
-    userEvent: "input.format",
-  })
+  return { from: start, to: endB, insert: after.slice(start, endA) }
+}
+
+function replaceChanged(view: EditorView, before: string, after: string): void {
+  view.dispatch({ changes: diffChange(before, after), userEvent: "input.format" })
 }
 
 function reportRuleErrors(errors: string[]): void {
@@ -1107,6 +1174,74 @@ async function loadTextReplace(): Promise<void> {
   setTextReplace(merged)
   refreshAllViews()
 }
+
+const configSettingsPath = async () => `${await configDir()}/settings.json`
+
+async function openSettingsFile(): Promise<void> {
+  const path = await configSettingsPath()
+  if ((await invoke<string | null>("read_text_if_exists", { path })) === null) {
+    await invoke("write_text", { path, contents: "{\n}\n" })
+  }
+  await openPath(path)
+}
+
+async function applySettings(): Promise<void> {
+  const settings = await loadSettings(workspace)
+  await applyBackground(settings)
+  lsp.configure(settings.lsp)
+  setOwoEnabled(settings["owoify.enabled"])
+  refreshAllViews()
+}
+
+// ---- Files changed by other programs ------------------------------------------------
+const diskMtime = new Map<string, number>()
+let checkingDisk = false
+
+async function noteMtime(path: string): Promise<void> {
+  const [m] = await invoke<(number | null)[]>("file_mtimes", { paths: [path] })
+  if (m !== null) diskMtime.set(path, m)
+}
+
+async function reloadFromDisk(path: string): Promise<void> {
+  const disk = await invoke<string>("read_text", { path })
+  const bufs = allBuffers().filter((b) => b.path === path)
+  const shown = groups.find((g) => g.active.path === path)
+  const current = (shown ? shown.view.state : bufs[0].state).doc.toString()
+  if (disk === current) return setDirty(bufs[0].key, false)
+  if (bufs[0].dirty) {
+    const yes = await ask(`${baseName(path)} changed on disk, but it has unsaved edits here. Reload it and discard them?`, {
+      title: "File changed",
+      kind: "warning",
+    })
+    if (!yes) return
+  }
+  if (shown) replaceChanged(shown.view, current, disk) // other views of the file follow through onUpdate
+  else {
+    for (const b of bufs) b.state = b.state.update({ changes: diffChange(current, disk) }).state
+    if (lsp.handles(path)) lsp.change(path, lspRoot(path), disk)
+  }
+  setDirty(bufs[0].key, false)
+}
+
+async function checkExternalChanges(): Promise<void> {
+  if (checkingDisk) return
+  checkingDisk = true
+  try {
+    const paths = [...new Set(allBuffers().flatMap((b) => (b.path === null ? [] : [b.path])))]
+    if (paths.length === 0) return
+    const times = await invoke<(number | null)[]>("file_mtimes", { paths })
+    for (let i = 0; i < paths.length; i++) {
+      const t = times[i]
+      if (t === null) continue // deleted or moved: keep the text in the editor
+      const prev = diskMtime.get(paths[i])
+      diskMtime.set(paths[i], t)
+      if (prev !== undefined && prev !== t) await reloadFromDisk(paths[i])
+    }
+  } finally {
+    checkingDisk = false
+  }
+}
+setInterval(() => void checkExternalChanges(), 1000)
 
 async function openTextReplaceFile(): Promise<void> {
   if (workspace === null) throw new Error("Open a folder first (^k o): textreplace.json lives in the project root")

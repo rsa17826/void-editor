@@ -7,7 +7,27 @@ fn read_text(path: String) -> Result<String, String> {
 
 #[tauri::command]
 fn write_text(path: String, contents: String) -> Result<(), String> {
+    if let Some(parent) = std::path::Path::new(&path).parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("{path}: {e}"))?;
+    }
     std::fs::write(&path, contents).map_err(|e| format!("{path}: {e}"))
+}
+
+/// Modification times (ms since the epoch) of files; None for a file that does not exist.
+#[tauri::command]
+fn file_mtimes(paths: Vec<String>) -> Result<Vec<Option<u64>>, String> {
+    paths
+        .iter()
+        .map(|p| match std::fs::metadata(p) {
+            Ok(m) => {
+                let t = m.modified().map_err(|e| format!("{p}: {e}"))?;
+                let ms = t.duration_since(std::time::UNIX_EPOCH).map_err(|e| format!("{p}: {e}"))?;
+                Ok(Some(ms.as_millis() as u64))
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(format!("{p}: {e}")),
+        })
+        .collect()
 }
 
 #[derive(serde::Serialize)]
@@ -302,7 +322,7 @@ fn main() {
         .manage(LspServers(Default::default()))
         .manage(Ptys(Default::default()))
         .plugin(tauri_plugin_dialog::init())
-        .invoke_handler(tauri::generate_handler![read_text, write_text, run_formatter, list_files, launch_paths, read_text_if_exists, read_data_url, lsp_start, lsp_send, pty_open, pty_write, pty_resize, pty_kill])
+        .invoke_handler(tauri::generate_handler![read_text, write_text, run_formatter, list_files, launch_paths, read_text_if_exists, read_data_url, file_mtimes, lsp_start, lsp_send, pty_open, pty_write, pty_resize, pty_kill])
         .run(tauri::generate_context!())
         .expect("error while running void-editor");
 }

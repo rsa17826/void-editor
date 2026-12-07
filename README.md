@@ -98,3 +98,7 @@ In settings: `"background.image": "/path/bg.png"`, `"background.sticker": "/path
 - Typing `(`, `[`, `{`, `"`, `'` or a backtick over a selection wraps it.
 - Terminal: Ctrl+C (or Ctrl+Shift+C) copies when text is selected; with no selection Ctrl+C interrupts the command.
 - `nix run . -- path/to/file_or_folder` builds and runs the packaged editor (`nix build` gives `./result/bin/void-editor`); `nix develop` gives the dev shell. The package has one placeholder hash (`npmDeps`, `lib.fakeHash`): run `nix build` once, copy the `got:` hash from the error into `flake.nix`. If you change `package-lock.json`, repeat. Cargo dependencies come from `src-tauri/Cargo.lock` (keep it committed and in sync).
+
+## More keys
+
+Ctrl+. opens the language server's code actions for the selection/cursor (quick fixes, refactors); Ctrl+, opens (and creates, if missing) the user `settings.json`, and saving it re-applies background, owoify and language-server settings. Files changed by other programs are reloaded within a second; if you have unsaved edits in that file you are asked first.

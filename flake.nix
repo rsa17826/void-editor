@@ -70,7 +70,7 @@
         npmDeps = pkgs.fetchNpmDeps {
           name = "${finalAttrs.pname}-${finalAttrs.version}-npm-deps";
           inherit (finalAttrs) src;
-          hash = "sha256-hobw+bMiBxlSdY2MZCaxFGQAuWbDojb/X5L4fL9kHhU=";
+          hash = pkgs.lib.fakeHash;
         };
 
         nativeBuildInputs = with pkgs; [
