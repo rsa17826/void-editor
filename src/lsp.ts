@@ -57,6 +57,7 @@ class Server {
     const init = await this.request("initialize", {
       processId: null,
       rootUri: pathToUri(root),
+      initializationOptions: this.def.initOptions,
       workspaceFolders: [{ uri: pathToUri(root), name: root.split("/").pop() }],
       capabilities: {
         workspace: { workspaceEdit: { documentChanges: false }, applyEdit: true },

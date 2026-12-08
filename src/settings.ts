@@ -12,6 +12,8 @@ export interface LspDef {
   /** File extensions (without the dot) this server handles. */
   extensions: string[]
   languageId: string
+  /** Sent to the server as `initializationOptions` (server specific; e.g. gopls "ui.semanticTokens"). */
+  initOptions?: Record<string, unknown>
 }
 
 export interface Settings {
@@ -33,7 +35,16 @@ export interface Settings {
 }
 
 const BUILT_IN: Settings = {
-  lsp: { go: { command: "gopls", args: [], extensions: ["go"], languageId: "go" } },
+  lsp: {
+    go: {
+      command: "gopls",
+      args: [],
+      extensions: ["go"],
+      languageId: "go",
+      // gopls only sends semantic tokens (function / variable / type colours) when asked to.
+      initOptions: { "ui.semanticTokens": true },
+    },
+  },
   "files.exclude": {
     "**/.git": true,
     "**/node_modules": true,

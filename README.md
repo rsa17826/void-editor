@@ -70,7 +70,7 @@ Hovering a split focuses it (unless the palette is open).
 `.go` files get syntax highlighting and, through `gopls` (in the flake shell), diagnostics in the gutter, F12 go to definition (also Alt+click), Shift+F12 find references. Servers are configured in settings:
 
 ```json
-{ "lsp": { "go": { "command": "gopls", "args": [], "extensions": ["go"], "languageId": "go" } } }
+{ "lsp": { "go": { "command": "gopls", "args": [], "extensions": ["go"], "languageId": "go", "initOptions": { "ui.semanticTokens": true } } } }
 ```
 
 Add another entry (e.g. `rust-analyzer`) to get the same features for other languages; highlighting for them still needs a CodeMirror language package. The server root is the open folder, or the file's folder if none is open.
