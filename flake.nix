@@ -30,6 +30,7 @@
       tools = with pkgs; [
         pkg-config
         gopls
+        vscode-json-languageserver
         go
         rustc
         cargo
@@ -93,6 +94,7 @@
                 [
                   gopls
                   go
+                  vscode-json-languageserver
                   ruff
                 ]
               )
