@@ -11,6 +11,13 @@
       nixpkgs,
     }:
     let
+      languages = with pkgs; [
+        vscode-json-languageserver
+        gopls
+        go
+        ruff
+        prettier
+      ];
       system = "x86_64-linux";
       pkgs = import nixpkgs { inherit system; };
       libs = with pkgs; [
@@ -27,18 +34,18 @@
         harfbuzz
         glib-networking
       ];
-      tools = with pkgs; [
-        pkg-config
-        gopls
-        vscode-json-languageserver
-        go
-        rustc
-        cargo
-        cargo-tauri
-        nodejs
-        ruff
-        gobject-introspection
-      ];
+      tools =
+        with pkgs;
+        [
+          pkg-config
+          rustc
+          cargo
+          cargo-tauri
+          nodejs
+          ruff
+          gobject-introspection
+        ]
+        ++ languages;
       env = ''
         export LD_LIBRARY_PATH="${pkgs.lib.makeLibraryPath libs}:$LD_LIBRARY_PATH"
         export XDG_DATA_DIRS="${pkgs.gsettings-desktop-schemas}/share/gsettings-schemas/${pkgs.gsettings-desktop-schemas.name}:${pkgs.gtk3}/share/gsettings-schemas/${pkgs.gtk3.name}:$XDG_DATA_DIRS"
@@ -88,17 +95,7 @@
         # Language server, formatter and the NVIDIA + Wayland blank-window workaround.
         preFixup = ''
           gappsWrapperArgs+=(
-            --prefix PATH : ${
-              pkgs.lib.makeBinPath (
-                with pkgs;
-                [
-                  gopls
-                  go
-                  vscode-json-languageserver
-                  ruff
-                ]
-              )
-            }
+            --prefix PATH : ${pkgs.lib.makeBinPath (languages)}
             --set WEBKIT_DISABLE_DMABUF_RENDERER 1
           )
         '';
