@@ -5,5 +5,5 @@ if test -n "$(git status --porcelain)"; then
   cargo tauri build --no-bundle || exit 1
   push || exit 1
 fi
-./src-tauri/target/release/void-editor ~/projects/void-editor/ flake.nix
-# ./src-tauri/target/release/void-editor ~/projects/aoc2026/ ~/projects/aoc2026/4/p2/main.go
+exec ./src-tauri/target/release/void-editor ~/projects/void-editor/ flake.nix asd.js
+# exec ./src-tauri/target/release/void-editor ~/projects/aoc2026/ ~/projects/aoc2026/4/p2/main.go

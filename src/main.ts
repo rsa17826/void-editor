@@ -1,5 +1,5 @@
 import "./style.css"
-import { Annotation, Compartment, EditorSelection, EditorState, Prec, Transaction } from "@codemirror/state"
+import { Annotation, Compartment, EditorSelection, EditorState, Prec, Text, Transaction } from "@codemirror/state"
 import {
   Decoration,
   type DecorationSet,
@@ -56,13 +56,19 @@ import { runAutoRegex } from "./autoregex-io.ts"
 import { forceLinting, linter, lintGutter } from "@codemirror/lint"
 import { go } from "@codemirror/lang-go"
 import { json } from "@codemirror/lang-json"
+import { javascript } from "@codemirror/lang-javascript"
+import { css } from "@codemirror/lang-css"
+import { html } from "@codemirror/lang-html"
+import { markdown } from "@codemirror/lang-markdown"
+import { yaml } from "@codemirror/lang-yaml"
+import { rust } from "@codemirror/lang-rust"
 import { acceptCompletion, autocompletion, type Completion, type CompletionContext } from "@codemirror/autocomplete"
 import { hoverTooltip } from "@codemirror/view"
 import { pairSelectOnDoubleClick } from "./pairselect.ts"
 import { applyBackground } from "./background.ts"
-import { lspDecoField, setDim, setSemantic } from "./lspdecos.ts"
+import { lspDecoField, lspOffset, setDiags, setSemantic, type LspDiag } from "./lspdecos.ts"
 import { configureTerminals, killTerminal, newTerminal, terminalHasFocus, toggleTerminal } from "./terminal.ts"
-import { LspManager, pathToUri, uriToPath, type LspLocation } from "./lsp.ts"
+import { LspManager, pathToUri, uriToPath, type LspDiagnostic, type LspLocation } from "./lsp.ts"
 import { voidTheme } from "./theme.ts"
 import { formatPython, pybraceExtension, pybraceField } from "./pybrace.ts"
 import {
@@ -124,9 +130,21 @@ const languageSlot = new Compartment()
 
 function languageFor(path: string | null) {
   if (path === null || path.endsWith(".py")) return [python(), pybraceExtension]
-  if (path.endsWith(".go")) return [go()]
-  if (/\.(json|jsonc|jsonl)$/.test(path)) return [json()]
-  return []
+  const ext = path.includes(".") ? path.split(".").pop()!.toLowerCase() : ""
+  switch (ext) {
+    case "go": return [go()]
+    case "json": case "jsonc": case "jsonl": return [json()]
+    case "ts": return [javascript({ typescript: true })]
+    case "tsx": return [javascript({ typescript: true, jsx: true })]
+    case "jsx": return [javascript({ jsx: true })]
+    case "js": case "mjs": case "cjs": return [javascript()]
+    case "css": return [css()]
+    case "html": case "htm": return [html()]
+    case "md": case "markdown": return [markdown()]
+    case "yml": case "yaml": return [yaml()]
+    case "rs": return [rust()]
+    default: return []
+  }
 }
 
 /** Ctrl+X with nothing selected cuts the whole line(s), newline included; otherwise the normal cut. */
@@ -170,52 +188,64 @@ const surroundSelection = EditorView.inputHandler.of((view, _from, _to, text) =>
 const lsp = new LspManager()
 const lspRoot = (path: string) => workspace ?? path.slice(0, path.lastIndexOf("/"))
 
-// Semantic colouring (function / variable / class ...) and dimmed unused code, both from the language server.
-const isUnused = (d: { tags?: number[]; message: string }) =>
-  d.tags?.includes(1) || /declared and not used|imported and not used/.test(d.message)
+// Semantic colouring (function / variable / class ...), diagnostics and dimmed unused code, all from the language server.
+function toLspDiags(doc: Text, items: LspDiagnostic[]): LspDiag[] {
+  return items.map((d) => ({
+    from: lspOffset(doc, d.range.start),
+    to: lspOffset(doc, d.range.end),
+    severity: (d.severity ?? 1) as LspDiag["severity"],
+    message: d.message,
+    source: d.source,
+    tags: d.tags,
+  }))
+}
 
-function applyUnused(path: string): void {
+/** Hand the server's latest diagnostics for `path` to every buffer showing it (does nothing while they are stale). */
+function applyDiagnostics(path: string): void {
   const items = lsp.diagnosticsFor(path, lspRoot(path))
-  if (items === null) return // stale; the next publish brings fresh ones
-  for (const g of groups) {
-    if (g.active.path !== path) continue
-    const doc = g.view.state.doc
-    const marks = items
-      .filter(isUnused)
-      .map((d) =>
-        Decoration.mark({ class: "lsp-unused" }).range(
-          doc.line(d.range.start.line + 1).from + d.range.start.character,
-          doc.line(d.range.end.line + 1).from + d.range.end.character,
-        ),
-      )
-    g.view.dispatch({ effects: setDim.of(Decoration.set(marks, true)) })
+  if (items === null) return // for an older version of the text; the server publishes again for the current one
+  for (const b of allBuffers()) {
+    if (b.path !== path) continue
+    const shown = groups.find((g) => g.active === b)
+    if (shown) {
+      shown.view.dispatch({ effects: setDiags.of(toLspDiags(shown.view.state.doc, items)) })
+      forceLinting(shown.view)
+    } else b.state = b.state.update({ effects: setDiags.of(toLspDiags(b.state.doc, items)) }).state
   }
 }
 
 const semanticTimers = new Map<string, number>()
-function scheduleSemantic(path: string): void {
+/** Fetch semantic tokens shortly after a change; servers still loading the project answer with none, so retry a few times. */
+function scheduleSemantic(path: string, attempt = 0, delay = 250): void {
   clearTimeout(semanticTimers.get(path))
   semanticTimers.set(
     path,
     window.setTimeout(async () => {
       const res = await lsp.semanticTokens(path, lspRoot(path))
       if (res === null || res.version !== lsp.currentVersion(path)) return
-      for (const g of groups) {
-        if (g.active.path !== path) continue
-        const doc = g.view.state.doc
-        const marks = res.tokens.map((t) => {
-          const from = doc.line(t.line + 1).from + t.start
-          return Decoration.mark({ class: `tok-${t.type}` }).range(from, from + t.length)
-        })
-        g.view.dispatch({ effects: setSemantic.of(Decoration.set(marks, true)) })
+      let anyText = false
+      for (const b of allBuffers()) {
+        if (b.path !== path) continue
+        const shown = groups.find((g) => g.active === b)
+        const doc = (shown ? shown.view.state : b.state).doc
+        anyText = doc.length > 0
+        const marks = res.tokens.map((t) =>
+          Decoration.mark({ class: `tok-${t.type}` }).range(
+            lspOffset(doc, { line: t.line, character: t.start }),
+            lspOffset(doc, { line: t.line, character: t.start + t.length }),
+          ),
+        )
+        const effects = [setSemantic.of(Decoration.set(marks, true))]
+        if (shown) shown.view.dispatch({ effects })
+        else b.state = b.state.update({ effects }).state
       }
-    }, 250),
+      if (res.tokens.length === 0 && anyText && attempt < 3) scheduleSemantic(path, attempt + 1, 800 * (attempt + 1))
+    }, delay),
   )
 }
 
 lsp.onDiagnostics = (path) => {
-  for (const g of groups) if (g.active.path === path) forceLinting(g.view)
-  applyUnused(path)
+  applyDiagnostics(path)
   scheduleSemantic(path)
 }
 
@@ -238,7 +268,7 @@ async function gotoLocation(loc: LspLocation): Promise<void> {
   }
   const view = focused.view
   const doc = view.state.doc
-  const at = (p: { line: number; character: number }) => doc.line(p.line + 1).from + p.character
+  const at = (p: { line: number; character: number }) => lspOffset(doc, p)
   const from = at(loc.range.start)
   revealSelection(view, from, at(loc.range.end))
 }
@@ -377,7 +407,7 @@ async function lspLookup(method: "textDocument/definition" | "textDocument/refer
 
 // ---- Hover, completion, rename ----------------------------------------------------
 function docPos(view: EditorView, p: { line: number; character: number }): number {
-  return view.state.doc.line(p.line + 1).from + p.character
+  return lspOffset(view.state.doc, p)
 }
 
 function hoverText(contents: any): string {
@@ -447,14 +477,18 @@ async function lspComplete(ctx: CompletionContext) {
   if (items.length === 0) return null
   const first = items.find((i) => i.textEdit?.range)
   const from = first ? docPos(ctx.view!, (first.textEdit.range ?? first.textEdit.insert).start) : word.from
-  const options: Completion[] = items.map((i) => ({
+  // Servers differ: gopls filters by the typed prefix itself, typescript-language-server sends everything.
+  // So filter here, and use the server's sortText as the tie-break order.
+  const ranked = [...items].sort((a, b) => (a.sortText ?? a.label).localeCompare(b.sortText ?? b.label))
+  const options: Completion[] = ranked.map((i, n) => ({
     label: i.label,
     detail: i.detail,
     type: COMPLETION_TYPES[i.kind],
     apply: i.textEdit?.newText ?? i.insertText ?? i.label,
+    boost: Math.max(-99, 50 - n),
   }))
-  // The server already filtered and ranked; keep its order and ask again on every keystroke.
-  return { from, options, filter: false }
+  // A complete list can be narrowed locally while typing; an incomplete one must be asked for again.
+  return { from, options, validFor: res.isIncomplete ? undefined : /^\w*$/ }
 }
 
 async function promptText(placeholder: string, initial: string): Promise<string | null> {
@@ -724,21 +758,16 @@ function makeState(doc: string, path: string | null): EditorState {
           const res = await runAutoRegex(view.state.doc.toString(), groupOfView(view).active.path, workspace, true)
           reportRuleErrors(res.errors)
           const out = res.diagnostics.map((d) => ({ from: d.from, to: d.to, severity: d.severity, message: d.message }))
-          const path = groupOfView(view).active.path
-          if (path !== null && lsp.handles(path)) {
-            // null = the server has not caught up with the latest text yet; its next publish re-runs the linter.
-            const items = lsp.diagnosticsFor(path, lspRoot(path)) ?? []
-            const doc = view.state.doc
-            const sev = ["error", "error", "warning", "info", "hint"] as const
-            for (const d of items) {
-              if (d.tags?.includes(1) && (d.severity ?? 1) === 4) continue // unused-code hint: shown dimmed, not underlined
-              out.push({
-                from: doc.line(d.range.start.line + 1).from + d.range.start.character,
-                to: doc.line(d.range.end.line + 1).from + d.range.end.character,
-                severity: sev[d.severity ?? 1] as "error",
-                message: d.source ? `${d.message} (${d.source})` : d.message,
-              })
-            }
+          const sev = [undefined, "error", "warning", "info", "hint"] as const
+          // Server diagnostics live in the editor state, already mapped through every edit since they arrived.
+          for (const d of view.state.field(lspDecoField).diags) {
+            if (d.tags?.includes(1) && d.severity === 4) continue // unused-code hint: shown dimmed, not underlined
+            out.push({
+              from: d.from,
+              to: d.to,
+              severity: sev[d.severity] as "error",
+              message: d.source ? `${d.message} (${d.source})` : d.message,
+            })
           }
           return out
         },
@@ -1022,12 +1051,17 @@ async function openPath(path: string): Promise<void> {
   if (pristine && groups.every((x) => x.buffers.every((b) => b === pristine || b.key !== pristine.key))) {
     g.buffers.splice(g.buffers.indexOf(pristine), 1)
   }
-  if (!other && lsp.handles(path)) lsp.open(path, lspRoot(path), text)
   if (!other) await noteMtime(path)
   const buf = makeBuffer(path, text)
   buf.dirty = other?.dirty ?? false
   g.buffers.push(buf)
   activate(g, buf)
+  // Open it in the language server only once the buffer exists, so nothing the server publishes can arrive before it.
+  if (!other && lsp.handles(path)) lsp.open(path, lspRoot(path), text)
+  if (lsp.handles(path)) {
+    applyDiagnostics(path)
+    scheduleSemantic(path)
+  }
 }
 
 function newFile(): void {
@@ -1220,6 +1254,7 @@ async function applySettings(): Promise<void> {
     if (b.path !== null && lsp.handles(b.path) && !lsp.isOpen(b.path)) {
       const shown = groups.find((g) => g.active.key === b.key)
       lsp.open(b.path, lspRoot(b.path), (shown ? shown.view.state : b.state).doc.toString())
+      scheduleSemantic(b.path)
     }
   }
   setOwoEnabled(settings["owoify.enabled"])
