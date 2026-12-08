@@ -13,6 +13,7 @@
     let
       languages = with pkgs; [
         vscode-json-languageserver
+        typescript-language-server
         gopls
         go
         ruff
