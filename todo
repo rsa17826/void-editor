@@ -3,4 +3,8 @@ and make it so when creating a new line it doesn't indent 2 spaces farther than 
 also copying from the terminal doesn't copy newlines
 also make ins toggle overtype mode
 also make ^g for go to line
-also make ^+o for jump to token def thing
+also make ^+o for jump to token/symbol def thing
+opening a temp file and splitting it, closing the original instance of it gives a warning instead of the final instance
+make the new terminal split right of the active terminal
+files can show as unsaved without editing anything sometimes
+editing then undoing with ^z or not, if file is same as on disk it should not be shown as unsaved
