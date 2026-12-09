@@ -1,0 +1,6 @@
+also make ^+enter make new line above
+and make it so when creating a new line it doesn't indent 2 spaces farther than it should and make tab,+tab,^],^[ indent by 2 instead of always 4
+also copying from the terminal doesn't copy newlines
+also make ins toggle overtype mode
+also make ^g for go to line
+also make ^+o for jump to token def thing
