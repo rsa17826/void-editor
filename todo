@@ -9,3 +9,6 @@ tab not indenting and +tab not deindenting
 " and ( and { and [ not autoclosing
 hover tooltips have smoothscroll
 make open folder start in ~ instead of recents
+clicking on the top part of the window with the tabs but not on a tab defocuses the tab
+using ^p then esc while focused on terminal focus should go back to that terminal
+save on focus loss doesn't work for when focusing a terminal or other tab, only works when focusing another app
