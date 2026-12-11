@@ -3,6 +3,7 @@ import { FitAddon } from "@xterm/addon-fit"
 import "@xterm/xterm/css/xterm.css"
 import { invoke } from "@tauri-apps/api/core"
 import { listen } from "@tauri-apps/api/event"
+import { terminalKey } from "./termkeys.ts"
 
 interface Pane {
   id: string
@@ -42,12 +43,29 @@ void listen<{ id: string }>("pty-exit", (e) => closePane(paneById(e.payload.id))
 export const terminalHasFocus = () => panel.contains(document.activeElement)
 export const terminalVisible = () => !panel.hidden
 
+// While maximized (and shown) the panes fill the window height and the editors are hidden (see body.term-max in style.css).
+let maximized = false
+
+function setPanelHidden(hidden: boolean): void {
+  panel.hidden = hidden
+  document.body.classList.toggle("term-max", maximized && !hidden)
+}
+
+/** ^+j : switch the terminal panes between their normal height and the full window height. */
+export function toggleTerminalMaximized(): void {
+  if (panel.hidden) throw new Error("no terminal is open")
+  maximized = !maximized
+  setPanelHidden(false)
+  // Hiding the editors takes keyboard focus with them; the panes refit themselves through their ResizeObservers.
+  focusedPane!.term.focus()
+}
+
 function fitAll(): void {
   for (const p of panes) p.fit.fit()
 }
 
 export async function newTerminal(): Promise<void> {
-  panel.hidden = false
+  setPanelHidden(false)
   const id = `t${++counter}`
   const el = document.createElement("div")
   el.className = "term-pane"
@@ -72,21 +90,7 @@ export async function newTerminal(): Promise<void> {
   el.addEventListener("mouseenter", () => {
     if (document.getElementById("palette")!.hidden && !el.contains(document.activeElement)) term.focus()
   })
-  // These belong to the editor (palette, quick open, terminal toggle/split), not the shell.
-  term.attachCustomKeyEventHandler((e) => {
-    if (e.type !== "keydown" || !e.ctrlKey || e.altKey) return true
-    // Ctrl+C copies when text is selected; with no selection it reaches the shell as an interrupt.
-    if (e.code === "KeyC" && (e.shiftKey || term.hasSelection())) {
-      if (term.hasSelection()) {
-        void navigator.clipboard.writeText(term.getSelection())
-        term.clearSelection()
-      }
-      return false
-    }
-    if (e.code === "Backquote" || e.code === "Backslash") return false
-    if (e.code === "KeyP") return false
-    return true
-  })
+  term.attachCustomKeyEventHandler((e) => terminalKey(term, e))
   term.onData((data) => void invoke("pty_write", { id, data }))
   term.onResize(({ rows, cols }) => void invoke("pty_resize", { id, rows, cols }))
   await invoke("pty_open", { id, cwd: cwdProvider(), rows: term.rows, cols: term.cols })
@@ -101,7 +105,7 @@ function closePane(pane: Pane): void {
   panes.splice(panes.indexOf(pane), 1)
   if (focusedPane === pane) focusedPane = panes[panes.length - 1] ?? null
   if (panes.length === 0) {
-    panel.hidden = true
+    setPanelHidden(true)
     onEmpty()
   } else {
     fitAll()
@@ -118,13 +122,13 @@ export function killTerminal(): void {
 export async function toggleTerminal(): Promise<void> {
   if (panel.hidden) {
     if (panes.length === 0) return newTerminal()
-    panel.hidden = false
+    setPanelHidden(false)
     requestAnimationFrame(() => {
       fitAll()
       focusedPane?.term.focus()
     })
   } else {
-    panel.hidden = true
+    setPanelHidden(true)
     onEmpty()
   }
 }

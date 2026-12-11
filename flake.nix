@@ -75,7 +75,9 @@
 
         cargoRoot = "src-tauri";
         buildAndTestSubdir = finalAttrs.cargoRoot;
-        cargoLock.lockFile = ./src-tauri/Cargo.lock;
+        cargoLock = {
+          lockFile = ./src-tauri/Cargo.lock;
+        };
 
         npmDeps = pkgs.fetchNpmDeps {
           name = "${finalAttrs.pname}-${finalAttrs.version}-npm-deps";
@@ -97,7 +99,7 @@
         # Language server, formatter and the NVIDIA + Wayland blank-window workaround.
         preFixup = ''
           gappsWrapperArgs+=(
-            --prefix PATH : ${pkgs.lib.makeBinPath (languages)}
+            --prefix PATH : ${pkgs.lib.makeBinPath languages}
             --set WEBKIT_DISABLE_DMABUF_RENDERER 1
           )
         '';

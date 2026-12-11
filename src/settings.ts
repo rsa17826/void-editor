@@ -1,6 +1,8 @@
 import { invoke } from "@tauri-apps/api/core"
 import { appConfigDir } from "@tauri-apps/api/path"
 
+import { checkIndentTable, type IndentTable } from "./indent.ts"
+
 export interface FormatterDef {
   program: string
   args: string[] // "{file}" is replaced by the file path
@@ -8,7 +10,8 @@ export interface FormatterDef {
 
 export interface LspDef {
   command: string
-  args: string[]
+  /** Arguments for the command; none when left out. */
+  args?: string[]
   /** File extensions (without the dot) this server handles. */
   extensions: string[]
   languageId: string
@@ -30,11 +33,16 @@ export interface Settings {
   "background.sticker": string | null
   /** 0..1: how much of the background image is darkened so text stays readable. */
   "background.dim": number
+  /** File extension (or "*") -> indent. 2 is two spaces; -2 is a tab character drawn two wide. */
+  indent: IndentTable
   /** Show text owoified (display only). */
   "owoify.enabled": boolean
 }
 
+export const DEFAULT_INDENT: IndentTable = { "*": 4 }
+
 const BUILT_IN: Settings = {
+  indent: DEFAULT_INDENT,
   lsp: {
     go: {
       command: "gopls",
@@ -97,14 +105,19 @@ export function stripJsonc(text: string): string {
   return out
 }
 
-async function readJson(path: string): Promise<Partial<Settings> | null> {
-  const text = await invoke<string | null>("read_text_if_exists", { path })
-  if (text === null) return null
-  try {
-    return JSON.parse(stripJsonc(text))
-  } catch (e) {
-    throw new Error(`${path}: ${(e as Error).message}`)
+/** The settings file is settings.jsonc (comments and trailing commas allowed); a settings.json from before is read when there is no .jsonc yet. */
+async function readSettingsIn(dir: string): Promise<Partial<Settings> | null> {
+  for (const name of ["settings.jsonc", "settings.json"]) {
+    const path = `${dir}/${name}`
+    const text = await invoke<string | null>("read_text_if_exists", { path })
+    if (text === null) continue
+    try {
+      return JSON.parse(stripJsonc(text))
+    } catch (e) {
+      throw new Error(`${path}: ${(e as Error).message}`)
+    }
   }
+  return null
 }
 
 export async function configDir(): Promise<string> {
@@ -112,18 +125,19 @@ export async function configDir(): Promise<string> {
 }
 
 /**
- * Built-in defaults, then <config dir>/settings.json, then <workspace>/.void/settings.json.
+ * Built-in defaults, then <config dir>/settings.jsonc, then <workspace>/.void/settings.jsonc.
  * The map settings (files.exclude, formatters, formatterDefs) are merged per key, so
  * `"**\/.git": false` shows .git again and `"formatters": { "py": [...] }` replaces only the py list.
  */
 export async function loadSettings(workspace: string | null): Promise<Settings> {
-  const layers = [await readJson(`${await configDir()}/settings.json`)]
-  if (workspace !== null) layers.push(await readJson(`${workspace}/.void/settings.json`))
+  const layers = [await readSettingsIn(await configDir())]
+  if (workspace !== null) layers.push(await readSettingsIn(`${workspace}/.void`))
   const out: Settings = {
     "files.exclude": { ...BUILT_IN["files.exclude"] },
     lsp: { ...BUILT_IN.lsp },
     formatters: { ...BUILT_IN.formatters },
     formatterDefs: { ...BUILT_IN.formatterDefs },
+    indent: { ...BUILT_IN.indent },
     "autoregex.onSave": BUILT_IN["autoregex.onSave"],
     "owoify.enabled": BUILT_IN["owoify.enabled"],
     "background.image": BUILT_IN["background.image"],
@@ -136,11 +150,13 @@ export async function loadSettings(workspace: string | null): Promise<Settings> 
     Object.assign(out.lsp, layer.lsp)
     Object.assign(out.formatters, layer.formatters)
     Object.assign(out.formatterDefs, layer.formatterDefs)
+    Object.assign(out.indent, layer.indent)
     if (layer["autoregex.onSave"] !== undefined) out["autoregex.onSave"] = layer["autoregex.onSave"]
     if (layer["owoify.enabled"] !== undefined) out["owoify.enabled"] = layer["owoify.enabled"]
     for (const k of ["background.image", "background.sticker", "background.dim"] as const) {
       if (layer[k] !== undefined) (out as any)[k] = layer[k]
     }
   }
+  checkIndentTable(out.indent)
   return out
 }

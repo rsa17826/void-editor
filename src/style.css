@@ -42,7 +42,7 @@ body {
 #palette {
   position: fixed; top: 12%; left: 50%; transform: translateX(-50%);
   width: min(600px, 90vw); background: var(--bg-alt);
-  border: 1px solid var(--border); box-shadow: 0 8px 24px #000a; z-index: 10;
+  border: 1px solid var(--border); box-shadow: 0 8px 24px #000a; z-index: 450; /* above the sticker (400) */
 }
 #palette[hidden] { display: none; }
 #palette input {
@@ -75,6 +75,9 @@ body {
 
 #terminal-panel { height: 35%; min-height: 80px; display: flex; border-top: 1px solid var(--border); background: var(--bg); }
 #terminal-panel[hidden] { display: none; }
+/* ^+j: the terminal panes take the whole window height; the editors are hidden meanwhile. */
+body.term-max #editors { display: none; }
+body.term-max #terminal-panel { height: auto; flex: 1; }
 .term-pane { flex: 1 1 0; min-width: 0; padding: 2px 0 0 4px; overflow: hidden; }
 .term-pane + .term-pane { border-left: 1px solid var(--border); }
 .tok-function, .tok-method { color: #7c9fff; }
@@ -104,10 +107,24 @@ body.has-bg .cm-activeLine, body.has-bg .cm-activeLineGutter { background-color:
 body.has-bg .xterm-viewport { background-color: transparent !important; }
 body.has-bg .tab.active { background-color: #7860a833 !important; }
 body.has-bg #palette { background: #0f0c1ee8; }
-/* Sticker: pinned bottom right over the editor area, never blocks the mouse. */
+/* Sticker: pinned bottom right over the editor area, never blocks the mouse.
+   z-index 400: above the find bar (.cm-panels is 300), below completion/hover tooltips (500) and the palette (450). */
 #sticker { display: none; }
 body.has-sticker #sticker {
-  display: block; position: fixed; inset: 0; pointer-events: none; z-index: 5;
+  display: block; position: fixed; inset: 0; pointer-events: none; z-index: 400;
   background-image: var(--sticker-image); background-repeat: no-repeat;
   background-position: 100% calc(100% - 10px);
 }
+
+/* Insert key: overtype mode draws the cursor as a block over the character that will be replaced. */
+body.overtype .cm-editor .cm-cursor {
+  border-left-width: 0.6em;
+  opacity: 0.5;
+}
+
+/* status bar: diagnostics of the active file, then the cursor position */
+#info { display: flex; gap: 10px; white-space: nowrap; }
+.diag-count.zero { opacity: 0.45; }
+.diag-error { color: #ff4d9f; }
+.diag-warning { color: #e5c07b; }
+.diag-info { color: #61afef; }

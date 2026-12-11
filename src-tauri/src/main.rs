@@ -1,5 +1,11 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod handoff;
+mod reveal;
+
+/// Where this editor listens for files handed over by `e` runs in its own terminals.
+struct HandoffSocket(std::path::PathBuf);
+
 #[tauri::command]
 fn read_text(path: String) -> Result<String, String> {
     std::fs::read_to_string(&path).map_err(|e| format!("{path}: {e}"))
@@ -34,6 +40,12 @@ fn file_mtimes(paths: Vec<String>) -> Result<Vec<Option<u64>>, String> {
 struct LaunchPath {
     path: String,
     is_dir: bool,
+}
+
+/// Shows a file in the desktop's file manager.
+#[tauri::command]
+async fn reveal_in_file_manager(path: String) -> Result<(), String> {
+    reveal::reveal(std::path::Path::new(&path))
 }
 
 /// Files and folders given on the command line (flags starting with "-" are skipped).
@@ -244,6 +256,7 @@ struct PtyExit {
 fn pty_open(
     app: tauri::AppHandle,
     ptys: tauri::State<Ptys>,
+    socket: tauri::State<HandoffSocket>,
     id: String,
     cwd: String,
     rows: u16,
@@ -260,6 +273,7 @@ fn pty_open(
     let shell = std::env::var("SHELL").map_err(|_| "SHELL is not set".to_string())?;
     let mut cmd = CommandBuilder::new(shell);
     cmd.env("TERM", "xterm-256color");
+    cmd.env(handoff::ENV, &socket.0);
     if !cwd.is_empty() {
         cmd.cwd(cwd);
     }
@@ -318,11 +332,40 @@ fn pty_kill(ptys: tauri::State<Ptys>, id: String) -> Result<(), String> {
 }
 
 fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match handoff::forward_files(std::env::var_os(handoff::ENV).as_deref(), &args) {
+        Ok(true) => return,
+        Ok(false) => {}
+        Err(e) => eprintln!("void-editor: {e}; opening a new window instead"),
+    }
+    let socket_path = handoff::socket_path();
+    let exit_path = socket_path.clone();
     tauri::Builder::default()
         .manage(LspServers(Default::default()))
         .manage(Ptys(Default::default()))
         .plugin(tauri_plugin_dialog::init())
-        .invoke_handler(tauri::generate_handler![read_text, write_text, run_formatter, list_files, launch_paths, read_text_if_exists, read_data_url, file_mtimes, lsp_start, lsp_send, pty_open, pty_write, pty_resize, pty_kill])
-        .run(tauri::generate_context!())
-        .expect("error while running void-editor");
+        .setup(move |app| {
+            use tauri::{Emitter, Manager};
+            let handle = app.handle().clone();
+            handoff::listen(&socket_path, move |paths| {
+                if let Err(e) = handle.emit("open-files", paths) {
+                    eprintln!("void-editor: could not pass files to the window: {e}");
+                }
+                if let Some(w) = handle.get_webview_window("main") {
+                    if let Err(e) = w.set_focus() {
+                        eprintln!("void-editor: could not focus the window: {e}");
+                    }
+                }
+            })?;
+            app.manage(HandoffSocket(socket_path.clone()));
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![read_text, write_text, run_formatter, list_files, launch_paths, reveal_in_file_manager, read_text_if_exists, read_data_url, file_mtimes, lsp_start, lsp_send, pty_open, pty_write, pty_resize, pty_kill])
+        .build(tauri::generate_context!())
+        .expect("error while building void-editor")
+        .run(move |_, event| {
+            if let tauri::RunEvent::Exit = event {
+                handoff::cleanup(&exit_path);
+            }
+        });
 }

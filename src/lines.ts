@@ -77,3 +77,17 @@ export function cursorsAtLineEnds(view: EditorView): boolean {
   })
   return true
 }
+
+/** ^+Enter: a new line above each cursor's line, indented like that line, with the cursor on it. */
+export function insertLineAbove(view: EditorView): boolean {
+  if (view.state.readOnly) return false
+  view.dispatch(
+    view.state.changeByRange((r) => {
+      const line = view.state.doc.lineAt(r.head)
+      const indent = /^[ \t]*/.exec(line.text)![0]
+      return { changes: { from: line.from, insert: indent + "\n" }, range: EditorSelection.cursor(line.from + indent.length) }
+    }),
+    { userEvent: "input", scrollIntoView: true },
+  )
+  return true
+}

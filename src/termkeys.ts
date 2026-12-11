@@ -1,0 +1,44 @@
+import type { Terminal } from "@xterm/xterm"
+
+/**
+ * Puts text on the clipboard synchronously, from a throwaway textarea (a textarea keeps its line breaks, and
+ * execCommand needs no permission or focus rules, unlike navigator.clipboard.writeText which WebKitGTK is flaky with).
+ */
+export function copyToClipboard(text: string): void {
+  const previous = document.activeElement as HTMLElement | null
+  const box = document.createElement("textarea")
+  box.value = text
+  box.style.cssText = "position:fixed;top:0;left:0;opacity:0;pointer-events:none"
+  document.body.append(box)
+  box.select()
+  const ok = document.execCommand("copy")
+  box.remove()
+  previous?.focus()
+  if (!ok) throw new Error("the browser refused to copy the terminal selection")
+}
+
+/**
+ * xterm's custom key hook: false means xterm must not turn this key into input for the shell.
+ * Those keys are either handled here, by the editor (palette, quick open, terminal toggle/split/maximize),
+ * or left to the browser.
+ */
+export function terminalKey(term: Terminal, e: KeyboardEvent): boolean {
+  if (e.type !== "keydown" || !e.ctrlKey || e.altKey) return true
+  // Ctrl+C copies when text is selected; with no selection it reaches the shell as an interrupt.
+  if (e.code === "KeyC" && (e.shiftKey || term.hasSelection())) {
+    if (term.hasSelection()) {
+      copyToClipboard(term.getSelection())
+      term.clearSelection()
+    }
+    // Without this the browser also runs its own copy for Ctrl+C and overwrites the clipboard with the page's selection.
+    e.preventDefault()
+    return false
+  }
+  // Ctrl+V / Ctrl+Shift+V paste. xterm would send the shell a literal ^V instead; not handling the key leaves it to the
+  // browser, whose paste event xterm turns into input (as bracketed paste when the program asked for it).
+  if (e.code === "KeyV") return false
+  if (e.code === "Backquote" || e.code === "Backslash") return false
+  if (e.code === "KeyP") return false
+  if (e.code === "KeyJ" && e.shiftKey) return false // maximize toggle; plain Ctrl+J still reaches the shell
+  return true
+}

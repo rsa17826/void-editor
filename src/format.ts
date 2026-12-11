@@ -23,7 +23,7 @@ export async function runFormatters(
     } else {
       const def = settings.formatterDefs[step]
       if (!def) {
-        throw new Error(`Unknown formatter "${step}" for .${ext}: add it to "formatterDefs" in settings.json`)
+        throw new Error(`Unknown formatter "${step}" for .${ext}: add it to "formatterDefs" in settings.jsonc`)
       }
       const out = await invoke<string>("run_formatter", {
         program: def.program,

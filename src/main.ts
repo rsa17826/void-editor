@@ -25,14 +25,15 @@ import {
   indentWithTab,
   selectAll,
   selectLine,
+  toggleComment,
 } from "@codemirror/commands"
 import {
   bracketMatching,
   indentOnInput,
-  indentUnit,
 } from "@codemirror/language"
 import {
   SearchQuery,
+  gotoLine,
   getSearchQuery,
   highlightSelectionMatches,
   openSearchPanel,
@@ -44,16 +45,23 @@ import {
 } from "@codemirror/search"
 import { python } from "@codemirror/lang-python"
 import { invoke } from "@tauri-apps/api/core"
+import { listen } from "@tauri-apps/api/event"
 import { ask, open, save } from "@tauri-apps/plugin-dialog"
-import { cursorsAtLineEnds, deleteLines } from "./lines.ts"
+import { cursorsAtLineEnds, deleteLines, insertLineAbove } from "./lines.ts"
 import { fileIconUrl, folderIconUrlFor, iconImg, initIconTheme, loadFolderIcons } from "./icons.ts"
 import { makeExcluder, prunableNames } from "./glob.ts"
-import { configDir, loadSettings } from "./settings.ts"
+import { configDir, DEFAULT_INDENT, loadSettings } from "./settings.ts"
+import { indentExtension, indentFor } from "./indent.ts"
+import { equationFrom, MATH_PROMPT, mathOnSelections, requireSelection } from "./selmath.ts"
+import { CASES, changeCase } from "./textcase.ts"
+import { toggleQuotes } from "./quotes.ts"
+import { sortSelectedLines } from "./linesort.ts"
+import { overtypeInput, toggleOvertype } from "./overtype.ts"
 import { owoEnabled, owoExtension, setOwoEnabled } from "./owo.ts"
 import { refreshDecorations, setTextReplace, textReplaceExtension } from "./textreplace.ts"
 import { runFormatters } from "./format.ts"
 import { runAutoRegex } from "./autoregex-io.ts"
-import { forceLinting, linter, lintGutter } from "@codemirror/lint"
+import { forEachDiagnostic, forceLinting, linter, lintGutter, nextDiagnostic, previousDiagnostic } from "@codemirror/lint"
 import { go } from "@codemirror/lang-go"
 import { json } from "@codemirror/lang-json"
 import { javascript } from "@codemirror/lang-javascript"
@@ -65,9 +73,10 @@ import { rust } from "@codemirror/lang-rust"
 import { acceptCompletion, autocompletion, type Completion, type CompletionContext } from "@codemirror/autocomplete"
 import { hoverTooltip } from "@codemirror/view"
 import { pairSelectOnDoubleClick } from "./pairselect.ts"
+import { copyCursorLines, copyLines, hasSelection, pasteCopiedLines } from "./linecopy.ts"
 import { applyBackground } from "./background.ts"
 import { lspDecoField, lspOffset, setDiags, setSemantic, type LspDiag } from "./lspdecos.ts"
-import { configureTerminals, killTerminal, newTerminal, terminalHasFocus, toggleTerminal } from "./terminal.ts"
+import { configureTerminals, killTerminal, newTerminal, terminalHasFocus, toggleTerminal, toggleTerminalMaximized } from "./terminal.ts"
 import { LspManager, pathToUri, uriToPath, type LspDiagnostic, type LspLocation } from "./lsp.ts"
 import { voidTheme } from "./theme.ts"
 import { formatPython, pybraceExtension, pybraceField } from "./pybrace.ts"
@@ -115,6 +124,8 @@ interface Group {
 
 const groups: Group[] = []
 let focused: Group
+/** Keys of the files an autosave is writing right now. */
+const autosaving = new Set<string>()
 let workspace: string | null = null
 let untitledCount = 0
 
@@ -128,12 +139,36 @@ const synced = Annotation.define<boolean>()
 // ---- Language (python gets the pybrace decorations) -----------------------
 const languageSlot = new Compartment()
 
+// ---- Indent (per file type, from the "indent" setting) -----------------------
+const indentSlot = new Compartment()
+let indentTable = DEFAULT_INDENT
+
+/** Re-applies the indent setting to every open buffer (their file type may also have changed). */
+function reconfigureIndent(): void {
+  for (const g of groups) {
+    for (const b of g.buffers) {
+      const effects = indentSlot.reconfigure(indentExtension(indentTable, b.path))
+      if (b === g.active) g.view.dispatch({ effects })
+      else b.state = b.state.update({ effects }).state
+    }
+  }
+}
+
+/** Comment syntax for file types whose CodeMirror language has none (or there is no language at all), for ^/. */
+const commentTokens = (tokens: { line?: string; block?: { open: string; close: string } }) =>
+  EditorState.languageData.of(() => [{ commentTokens: tokens }])
+const HASH_COMMENT = new Set(["sh", "bash", "zsh", "ksh", "fish", "nix", "toml", "conf", "cfg", "env", "rb", "pl", "r", "just", "make", "mk", "dockerfile", "makefile", "justfile", "gitignore"])
+const C_COMMENT = { line: "//", block: { open: "/*", close: "*/" } }
+
 function languageFor(path: string | null) {
   if (path === null || path.endsWith(".py")) return [python(), pybraceExtension]
+  const base = path.slice(path.lastIndexOf("/") + 1).toLowerCase()
   const ext = path.includes(".") ? path.split(".").pop()!.toLowerCase() : ""
   switch (ext) {
     case "go": return [go()]
-    case "json": case "jsonc": case "jsonl": return [json()]
+    // JSON itself has no comments, but these are read with them allowed (tsconfig, settings.jsonc, ...).
+    case "json": case "jsonc": case "json5": return [json(), commentTokens(C_COMMENT)]
+    case "jsonl": return [json()]
     case "ts": return [javascript({ typescript: true })]
     case "tsx": return [javascript({ typescript: true, jsx: true })]
     case "jsx": return [javascript({ jsx: true })]
@@ -143,22 +178,36 @@ function languageFor(path: string | null) {
     case "md": case "markdown": return [markdown()]
     case "yml": case "yaml": return [yaml()]
     case "rs": return [rust()]
-    default: return []
+    default: return HASH_COMMENT.has(ext) || HASH_COMMENT.has(base) ? [commentTokens({ line: "#" })] : []
   }
+}
+
+/** Shows the active file in the desktop's file manager. */
+async function revealActiveFile(): Promise<void> {
+  const path = focused.active.path
+  if (path === null) throw new Error("This file has not been saved yet, so it is not in any folder")
+  await invoke("reveal_in_file_manager", { path })
+}
+
+function toggleCommentOrError(view: EditorView): boolean {
+  if (toggleComment(view)) return true
+  throw new Error("No comment syntax known for this file type")
+}
+
+/** Replaces the numbers in the selection(s) with the result of an equation, or narrows the selections to the numbers a comparison keeps. */
+async function runMathOnSelections(): Promise<void> {
+  const view = focused.view
+  requireSelection(view)
+  const raw = await promptText(MATH_PROMPT, "")
+  if (raw === null) return
+  if (raw.trim() === "") throw new Error("Math on Selections: enter an equation")
+  mathOnSelections(view, equationFrom(raw))
 }
 
 /** Ctrl+X with nothing selected cuts the whole line(s), newline included; otherwise the normal cut. */
 function cutOrDeleteLines(view: EditorView): boolean {
-  const sel = view.state.selection
-  if (sel.ranges.some((r) => !r.empty)) return false
-  const doc = view.state.doc
-  const seen = new Set<number>()
-  const texts: string[] = []
-  for (const r of sel.ranges) {
-    const n = doc.lineAt(r.head).number
-    if (!seen.has(n)) (seen.add(n), texts.push(doc.line(n).text))
-  }
-  void navigator.clipboard.writeText(texts.join("\n") + "\n")
+  if (hasSelection(view)) return false
+  copyCursorLines(view)
   return deleteLines(view)
 }
 
@@ -189,7 +238,7 @@ const lsp = new LspManager()
 const lspRoot = (path: string) => workspace ?? path.slice(0, path.lastIndexOf("/"))
 
 // Semantic colouring (function / variable / class ...), diagnostics and dimmed unused code, all from the language server.
-function toLspDiags(doc: Text, items: LspDiagnostic[]): LspDiag[] {
+function toLspDiags(doc: Text, items: LspDiagnostic[], server: string): LspDiag[] {
   return items.map((d) => ({
     from: lspOffset(doc, d.range.start),
     to: lspOffset(doc, d.range.end),
@@ -197,20 +246,23 @@ function toLspDiags(doc: Text, items: LspDiagnostic[]): LspDiag[] {
     message: d.message,
     source: d.source,
     tags: d.tags,
+    server,
   }))
 }
 
 /** Hand the server's latest diagnostics for `path` to every buffer showing it (does nothing while they are stale). */
 function applyDiagnostics(path: string): void {
-  const items = lsp.diagnosticsFor(path, lspRoot(path))
-  if (items === null) return // for an older version of the text; the server publishes again for the current one
+  // A server whose diagnostics are for an older version of the text is left out; it publishes again for the current one.
+  const sets = lsp.diagnosticsByServer(path, lspRoot(path))
+  if (sets.length === 0) return
+  const effectsFor = (doc: Text) => sets.map((s) => setDiags.of({ server: s.server, diags: toLspDiags(doc, s.items, s.server) }))
   for (const b of allBuffers()) {
     if (b.path !== path) continue
     const shown = groups.find((g) => g.active === b)
     if (shown) {
-      shown.view.dispatch({ effects: setDiags.of(toLspDiags(shown.view.state.doc, items)) })
+      shown.view.dispatch({ effects: effectsFor(shown.view.state.doc) })
       forceLinting(shown.view)
-    } else b.state = b.state.update({ effects: setDiags.of(toLspDiags(b.state.doc, items)) }).state
+    } else b.state = b.state.update({ effects: effectsFor(b.state.doc) }).state
   }
 }
 
@@ -273,14 +325,18 @@ async function gotoLocation(loc: LspLocation): Promise<void> {
   revealSelection(view, from, at(loc.range.end))
 }
 
+/** True when `pos` is drawn inside the middle 66% of the editor's viewport. */
+function inMiddleOfViewport(view: EditorView, pos: number): boolean {
+  const coords = view.coordsAtPos(pos)
+  const box = view.scrollDOM.getBoundingClientRect()
+  return coords !== null && coords.top >= box.top + box.height * 0.17 && coords.bottom <= box.top + box.height * 0.83
+}
+
 /** Select anchor..head; scroll only when the cursor is outside the middle 66% of the viewport, then centre it. */
 function revealSelection(view: EditorView, anchor: number, head: number): void {
-  const coords = view.coordsAtPos(head)
-  const box = view.scrollDOM.getBoundingClientRect()
-  const inMiddle = coords !== null && coords.top >= box.top + box.height * 0.17 && coords.bottom <= box.top + box.height * 0.83
   view.dispatch({
     selection: { anchor, head },
-    effects: inMiddle ? [] : EditorView.scrollIntoView(head, { y: "center" }),
+    effects: inMiddleOfViewport(view, head) ? [] : EditorView.scrollIntoView(head, { y: "center" }),
   })
   view.focus()
 }
@@ -349,6 +405,7 @@ window.addEventListener(
     if (e.code === "Backquote") (stop(), void toggleTerminal())
     else if (e.code === "Backslash" && terminalHasFocus()) (stop(), void newTerminal())
     else if (e.code === "KeyP" && terminalHasFocus()) (stop(), e.shiftKey ? showPicker(commands, "Type a command") : void quickOpen())
+    else if (e.code === "KeyJ" && e.shiftKey) (stop(), toggleTerminalMaximized()) // throws (and is shown) when no terminal is open
   },
   true,
 )
@@ -442,13 +499,15 @@ const lspHover = hoverTooltip(async (view, pos) => {
   const path = groupOfView(view).active.path
   if (path === null || !lsp.handles(path)) return null
   const line = view.state.doc.lineAt(pos)
-  const res = await lsp.call("textDocument/hover", path, lspRoot(path), {
+  const answers = await lsp.callAll("textDocument/hover", path, lspRoot(path), {
     textDocument: { uri: pathToUri(path) },
     position: { line: line.number - 1, character: pos - line.from },
   })
-  if (res === null) return null
-  const text = hoverText(res.contents)
-  if (text.trim() === "") return null
+  // Every server that has something to say; the first one's range marks the hovered token.
+  const hovers = answers.map((a) => a.result).filter((r) => r !== null && hoverText(r.contents).trim() !== "")
+  if (hovers.length === 0) return null
+  const text = hovers.map((h) => hoverText(h.contents)).join("\n\n---\n\n")
+  const res = hovers.find((h) => h.range) ?? hovers[0]
   const word = view.state.wordAt(pos)
   const from = res.range ? docPos(view, res.range.start) : (word?.from ?? pos)
   const to = res.range ? docPos(view, res.range.end) : (word?.to ?? pos)
@@ -467,13 +526,14 @@ async function lspComplete(ctx: CompletionContext) {
   const prev = word.from > 0 ? ctx.state.sliceDoc(word.from - 1, word.from) : ""
   if (!ctx.explicit && word.from === word.to && prev !== ".") return null
   const line = ctx.state.doc.lineAt(ctx.pos)
-  const res = await lsp.call("textDocument/completion", path, lspRoot(path), {
+  const answers = await lsp.callAll("textDocument/completion", path, lspRoot(path), {
     textDocument: { uri: pathToUri(path) },
     position: { line: line.number - 1, character: ctx.pos - line.from },
     context: { triggerKind: 1 },
   })
-  if (res === null) return null
-  const items: any[] = Array.isArray(res) ? res : res.items
+  const lists = answers.map((a) => a.result).filter((r) => r !== null)
+  const items: any[] = lists.flatMap((r) => (Array.isArray(r) ? r : r.items))
+  const incomplete = lists.some((r) => !Array.isArray(r) && r.isIncomplete)
   if (items.length === 0) return null
   const first = items.find((i) => i.textEdit?.range)
   const from = first ? docPos(ctx.view!, (first.textEdit.range ?? first.textEdit.insert).start) : word.from
@@ -488,12 +548,13 @@ async function lspComplete(ctx: CompletionContext) {
     boost: Math.max(-99, 50 - n),
   }))
   // A complete list can be narrowed locally while typing; an incomplete one must be asked for again.
-  return { from, options, validFor: res.isIncomplete ? undefined : /^\w*$/ }
+  return { from, options, validFor: incomplete ? undefined : /^\w*$/ }
 }
 
 async function promptText(placeholder: string, initial: string): Promise<string | null> {
   return new Promise((resolve) => {
     promptResolve = resolve
+    pickerSource = null
     pickerItems = []
     paletteInput.placeholder = placeholder
     paletteEl.hidden = false
@@ -524,6 +585,8 @@ async function applyWorkspaceEdit(edit: any): Promise<void> {
   if (origin !== null && focused.active.path !== origin) await openPath(origin)
 }
 
+lsp.onStartFailed = (id, e) => showErrorToUser(`Language server ${id} did not start: ${e instanceof Error ? e.message : String(e)}`)
+
 lsp.onApplyEdit = async (edit) => {
   try {
     await applyWorkspaceEdit(edit)
@@ -545,24 +608,29 @@ async function codeActions(): Promise<void> {
   const range = { start: pos(sel.from), end: pos(sel.to) }
   const before = (a: { line: number; character: number }, b: { line: number; character: number }) =>
     a.line < b.line || (a.line === b.line && a.character <= b.character)
-  const diagnostics = (lsp.diagnosticsFor(path, lspRoot(path)) ?? []).filter(
-    (d) => before(d.range.start, range.end) && before(range.start, d.range.end),
-  )
-  const actions: any[] | null = await lsp.call("textDocument/codeAction", path, lspRoot(path), {
+  // Each server is sent its own diagnostics, and an action is run by the server that offered it.
+  const published = lsp.diagnosticsByServer(path, lspRoot(path))
+  const answers = await lsp.callAll("textDocument/codeAction", path, lspRoot(path), (server: string) => ({
     textDocument: { uri: pathToUri(path) },
     range,
-    context: { diagnostics, triggerKind: 1 },
-  })
-  if (!actions || actions.length === 0) return showErrorToUser("No code actions here")
-  const run = async (action: any) => {
-    if (typeof action.command === "string") return execServerCommand(path, action) // a bare Command
+    context: {
+      diagnostics: (published.find((p) => p.server === server)?.items ?? []).filter(
+        (d) => before(d.range.start, range.end) && before(range.start, d.range.end),
+      ),
+      triggerKind: 1,
+    },
+  }))
+  const actions = answers.flatMap(({ server, result }) => ((result as any[] | null) ?? []).map((action) => ({ server, action })))
+  if (actions.length === 0) return showErrorToUser("No code actions here")
+  const run = async (server: string, action: any) => {
+    if (typeof action.command === "string") return execServerCommand(path, action, server) // a bare Command
     let a = action
-    if (!a.edit && a.data !== undefined) a = await lsp.call("codeAction/resolve", path, lspRoot(path), a)
+    if (!a.edit && a.data !== undefined) a = await lsp.call("codeAction/resolve", path, lspRoot(path), a, server)
     if (a.edit) await applyWorkspaceEdit(a.edit)
-    if (a.command) await execServerCommand(path, a.command)
+    if (a.command) await execServerCommand(path, a.command, server)
   }
   showPicker(
-    actions.map((a) => ({ label: a.title, run: () => run(a) })),
+    actions.map(({ server, action }) => ({ label: action.title, run: () => run(server, action) })),
     "Code actions",
   )
 }
@@ -571,21 +639,21 @@ async function codeActions(): Promise<void> {
  * Commands the *client* has to carry out: the server offers them in code actions but does not implement
  * workspace/executeCommand for them (the VS Code extension does it, so we do too).
  */
-const CLIENT_COMMANDS: Record<string, (path: string) => Promise<void>> = {
+const CLIENT_COMMANDS: Record<string, (path: string, server: string) => Promise<void>> = {
   // vscode-json-languageserver "Sort JSON": ask it for the sorted text as edits, then apply them.
-  "json.sort": async (path) => {
+  "json.sort": async (path, server) => {
     const edits = await lsp.call("json/sort", path, lspRoot(path), {
       uri: pathToUri(path),
-      options: { tabSize: 2, insertSpaces: true },
-    })
+      options: { tabSize: Math.abs(indentFor(indentTable, path)), insertSpaces: indentFor(indentTable, path) > 0 },
+    }, server)
     await applyWorkspaceEdit({ changes: { [pathToUri(path)]: edits } })
   },
 }
 
-async function execServerCommand(path: string, cmd: { command: string; arguments?: unknown[] }): Promise<void> {
+async function execServerCommand(path: string, cmd: { command: string; arguments?: unknown[] }, server: string): Promise<void> {
   const clientSide = CLIENT_COMMANDS[cmd.command]
-  if (clientSide) return clientSide(path)
-  await lsp.call("workspace/executeCommand", path, lspRoot(path), { command: cmd.command, arguments: cmd.arguments })
+  if (clientSide) return clientSide(path, server)
+  await lsp.call("workspace/executeCommand", path, lspRoot(path), { command: cmd.command, arguments: cmd.arguments }, server)
 }
 
 async function renameSymbol(): Promise<void> {
@@ -638,9 +706,10 @@ const panelScope = "editor search-panel"
 const vscodeKeys: KeyBinding[] = [
   { key: "Mod-d", run: deleteLines },
   { key: "Mod-x", run: cutOrDeleteLines },
+  { key: "Mod-c", run: copyLines },
   { key: "Mod-e", run: selectNextOccurrence, preventDefault: true },
   { key: "Mod-Shift-l", run: selectSelectionMatches, preventDefault: true },
-  { key: "Shift-Alt-i", run: cursorsAtLineEnds, preventDefault: true },
+  { key: "Shift-Alt-i", run: run(revealActiveFile), preventDefault: true },
   { key: "Mod-Shift-\\", run: cursorMatchingBracket },
   { key: "Mod-ArrowUp", run: indentJumpUp, shift: selectIndentJumpUp },
   { key: "Mod-ArrowDown", run: indentJumpDown, shift: selectIndentJumpDown },
@@ -648,8 +717,9 @@ const vscodeKeys: KeyBinding[] = [
   { key: "Alt-ArrowDown", run: moveLineDown, preventDefault: true },
   { key: "Shift-Alt-ArrowUp", run: copyLineUp, preventDefault: true },
   { key: "Shift-Alt-ArrowDown", run: copyLineDown, preventDefault: true },
-  { key: "Alt-ArrowLeft", run: run(() => focusGroup(-1)), preventDefault: true },
-  { key: "Alt-ArrowRight", run: run(() => focusGroup(1)), preventDefault: true },
+  // Same as the browser back / forward keys and the mouse side buttons (the split focus commands are in the palette).
+  { key: "Alt-ArrowLeft", run: run(() => navGo(-1)), preventDefault: true },
+  { key: "Alt-ArrowRight", run: run(() => navGo(1)), preventDefault: true },
   { key: "Mod-Alt-ArrowLeft", run: run(() => moveTab(-1)), preventDefault: true },
   { key: "Mod-Alt-ArrowRight", run: run(() => moveTab(1)), preventDefault: true },
   { key: "Mod-\\", run: run(splitRight), preventDefault: true },
@@ -657,6 +727,7 @@ const vscodeKeys: KeyBinding[] = [
   { key: "Shift-Alt-ArrowLeft", run: shrinkBracketSection },
   { key: "Mod-f", run: openSearchPanel, scope: panelScope, preventDefault: true },
   { key: "Mod-Shift-f", run: openSearchPanel, scope: panelScope, preventDefault: true },
+  { key: "Mod-Shift-Alt-f", run: run(searchEverywhere), preventDefault: true },
   { key: "Alt-r", run: toggleSearch("regexp"), scope: panelScope },
   { key: "Alt-w", run: toggleSearch("wholeWord"), scope: panelScope },
   { key: "Alt-c", run: toggleSearch("caseSensitive"), scope: panelScope },
@@ -673,6 +744,17 @@ const vscodeKeys: KeyBinding[] = [
   { key: "Mod-Shift-i", run: formatPython },
   { key: "Mod-Shift-p", run: () => (showPicker(commands, "Type a command"), true), preventDefault: true },
   { key: "Mod-l", run: selectLine },
+  { key: "Mod-Shift-Enter", run: insertLineAbove, preventDefault: true },
+  // Without a comment syntax toggleComment does nothing and the browser's own Ctrl+/ (select all in GTK) would run.
+  { key: "Mod-/", run: toggleCommentOrError, preventDefault: true },
+  { key: "Mod-Shift-m", run: run(runMathOnSelections), preventDefault: true },
+  { key: "Mod-'", run: (v) => (toggleQuotes(v), true), preventDefault: true },
+  { key: "Alt-s Alt-a", run: (v) => (sortSelectedLines(v, false), true), preventDefault: true },
+  { key: "Alt-s Alt-d", run: (v) => (sortSelectedLines(v, true), true), preventDefault: true },
+  { key: "F8", run: nextDiagnostic, preventDefault: true },
+  { key: "Alt-F8", run: previousDiagnostic, preventDefault: true },
+  { key: "Mod-g", run: gotoLine, preventDefault: true },
+  { key: "Insert", run: () => (toggleOvertype(), true), preventDefault: true },
   { key: "Mod-u", run: run(() => navGo(-1)), preventDefault: true },
   { key: "Mod-Shift-u", run: run(() => navGo(1)), preventDefault: true },
   { key: "Mod-n", run: run(newFile), preventDefault: true },
@@ -700,6 +782,7 @@ const commands: Item[] = [
   { label: "View: Focus Right Split", run: () => focusGroup(1) },
   { label: "Owoify: Toggle", run: toggleOwo },
   { label: "Terminal: Toggle (Ctrl+`)", run: toggleTerminal },
+  { label: "Terminal: Toggle Maximize (Ctrl+Shift+J)", run: toggleTerminalMaximized },
   { label: "Terminal: New", run: newTerminal },
   { label: "Terminal: Kill", run: killTerminal },
   { label: "New File (Ctrl+N)", run: newFile },
@@ -715,8 +798,15 @@ const commands: Item[] = [
   { label: "Format Document", run: formatDocument },
   { label: "Format: pybrace blank lines only", run: () => formatPython(focused.view) },
   { label: "Find", run: () => openSearchPanel(focused.view) },
+  { label: "Search in Workspace and Open Files (Ctrl+Shift+Alt+F)", run: searchEverywhere },
   { label: "Select All", run: () => selectAll(focused.view) },
+  { label: "Math on Selections (Ctrl+Shift+M)", run: runMathOnSelections },
+  { label: "Sort Lines Ascending (natural) (!s,!a)", run: () => void sortSelectedLines(focused.view, false) },
+  { label: "Sort Lines Descending (natural) (!s,!d)", run: () => void sortSelectedLines(focused.view, true) },
+  { label: "Toggle Quote Style (Ctrl+')", run: () => toggleQuotes(focused.view) },
+  ...CASES.map((c) => ({ label: `Format Selection as Case: ${c.label}`, run: () => changeCase(focused.view, c.id) })),
   { label: "Delete Line", run: () => deleteLines(focused.view) },
+  { label: "Reveal Active File in File Manager (Shift+Alt+I)", run: revealActiveFile },
   { label: "Add Cursors to Line Ends", run: () => cursorsAtLineEnds(focused.view) },
   { label: "Expand Selection to Next Brackets", run: () => expandBracketSection(focused.view) },
   { label: "Shrink Selection", run: () => shrinkBracketSection(focused.view) },
@@ -734,11 +824,17 @@ function makeState(doc: string, path: string | null): EditorState {
       history(),
       drawSelection(),
       dropCursor(),
-      indentUnit.of("    "),
+      indentSlot.of(indentExtension(indentTable, path)),
+      overtypeInput,
       indentOnInput(),
       bracketMatching(),
       highlightSelectionMatches(),
-      search({ top: false }),
+      search({
+        top: false,
+        // Find jumps like go to definition: stay put while the match is in the middle 66%, otherwise centre it.
+        scrollToMatch: (range, view) =>
+          EditorView.scrollIntoView(range.head, { y: inMiddleOfViewport(view, range.head) ? "nearest" : "center" }),
+      }),
       EditorState.allowMultipleSelections.of(true),
       // Ctrl+click (and drag) adds a new cursor / selection range.
       EditorView.clickAddsSelectionRange.of((e) => e.ctrlKey),
@@ -751,6 +847,7 @@ function makeState(doc: string, path: string | null): EditorState {
       lintGutter(),
       lspDecoField,
       surroundSelection,
+      pasteCopiedLines,
       textReplaceExtension,
       owoExtension,
       linter(
@@ -771,7 +868,12 @@ function makeState(doc: string, path: string | null): EditorState {
           }
           return out
         },
-        { delay: 300 },
+        {
+          delay: 300,
+          // Diagnostics from the server arrive on their own, not with an edit; without this the linter (and the
+          // forceLinting after them, which only runs a lint that is already scheduled) would show them one run late.
+          needsRefresh: (update) => update.transactions.some((tr) => tr.effects.some((e) => e.is(setDiags))),
+        },
       ),
       EditorView.domEventHandlers({
         // Alt+click = go to definition at the clicked position.
@@ -854,9 +956,22 @@ function refreshStatus(state: EditorState): void {
   else if (errorEl.textContent?.startsWith("pybrace:")) showErrorToUser("")
   const sel = state.selection
   const line = state.doc.lineAt(sel.main.head)
-  infoEl.textContent = `Ln ${line.number}, Col ${sel.main.head - line.from + 1}${
+  const counts = { error: 0, warning: 0, info: 0 }
+  forEachDiagnostic(state, (d) => {
+    if (d.severity === "error" || d.severity === "warning" || d.severity === "info") counts[d.severity]++
+  })
+  const count = (cls: keyof typeof counts, icon: string) => {
+    const el = document.createElement("span")
+    el.className = `diag-count diag-${cls}${counts[cls] === 0 ? " zero" : ""}`
+    el.title = `${counts[cls]} ${cls}${counts[cls] === 1 ? "" : "s"} in this file`
+    el.textContent = `${icon} ${counts[cls]}`
+    return el
+  }
+  const pos = document.createElement("span")
+  pos.textContent = `Ln ${line.number}, Col ${sel.main.head - line.from + 1}${
     sel.ranges.length > 1 ? `  ${sel.ranges.length} cursors` : ""
   }`
+  infoEl.replaceChildren(count("error", "✖"), count("warning", "⚠"), count("info", "ℹ"), pos)
 }
 
 /** Folder icon (if the folder has a .foldericon.png) followed by the file type icon. */
@@ -911,6 +1026,9 @@ function setFocused(g: Group): void {
 
 /** Show `buf` in group `g`. */
 function activate(g: Group, buf: Buffer, takeFocus = true): void {
+  // Leaving a tab saves it. Not when it was just closed or moved away (it is no longer one of the group's tabs): that
+  // is the user discarding it.
+  if (g.active !== buf && g.buffers.includes(g.active)) void autosaveBuffer(g, g.active)
   g.active.state = g.view.state
   g.active.scrollTop = g.view.scrollDOM.scrollTop
   g.active = buf
@@ -1088,16 +1206,18 @@ async function openFolder(): Promise<void> {
   showPicker(await workspaceItems(), "Go to file in " + baseName(dir))
 }
 
-async function saveFile(forceAs = false): Promise<void> {
-  const g = focused
-  const buf = g.active
+/** Save the focused file, or `target` (a buffer of group `g`, shown or not) when given. */
+async function saveFile(forceAs = false, target?: { g: Group; buf: Buffer }): Promise<void> {
+  const g = target?.g ?? focused
+  const buf = target?.buf ?? g.active
   let path = buf.path
   if (path === null || forceAs) {
     const chosen = await save({ defaultPath: path ?? workspace ?? "untitled.py" })
     if (chosen === null) return
     path = chosen
   }
-  let contents = g.view.state.doc.toString()
+  // Taken before the first await: an autosave on a tab switch runs while the tab is still the one shown.
+  let contents = (g.active === buf ? g.view.state : buf.state).doc.toString()
   // A broken settings file must never stop you saving (it may be the very file you are fixing).
   let autoRegexOnSave = false
   try {
@@ -1109,7 +1229,7 @@ async function saveFile(forceAs = false): Promise<void> {
     const res = await runAutoRegex(contents, path, workspace, false)
     reportRuleErrors(res.errors)
     if (res.text !== contents) {
-      replaceChanged(g.view, contents, res.text)
+      replaceInBuffer(g, buf, contents, res.text)
       contents = res.text
     }
   }
@@ -1127,15 +1247,15 @@ async function saveFile(forceAs = false): Promise<void> {
       b.key = path
       b.path = path
       b.dirty = false
-      const effects = languageSlot.reconfigure(languageFor(path))
+      const effects = [languageSlot.reconfigure(languageFor(path)), indentSlot.reconfigure(indentExtension(indentTable, path))]
       if (b === og.active) og.view.dispatch({ effects })
       else b.state = b.state.update({ effects }).state
     }
   }
   groups.forEach(renderTabs)
-  setFocused(g)
+  if (g === focused) setFocused(g) // an autosave of another split must not move the focus
   if (baseName(path) === "textreplace.json") await loadTextReplace()
-  if (path === (await configSettingsPath()) || path.endsWith("/.void/settings.json")) await applySettings()
+  if (path === (await configSettingsPath()) || path === `${await configDir()}/settings.json` || /\/\.void\/settings\.jsonc?$/.test(path)) await applySettings()
 }
 
 async function confirmDiscard(count: number): Promise<boolean> {
@@ -1194,6 +1314,28 @@ function replaceChanged(view: EditorView, before: string, after: string): void {
   view.dispatch({ changes: diffChange(before, after), userEvent: "input.format" })
 }
 
+/** replaceChanged for a buffer of group `g`: through the view while it is shown, in its stored state otherwise. */
+function replaceInBuffer(g: Group, buf: Buffer, before: string, after: string): void {
+  if (g.active === buf) return replaceChanged(g.view, before, after)
+  buf.state = buf.state.update({ changes: diffChange(before, after), userEvent: "input.format" }).state
+}
+
+// ---- Autosave: when the window loses focus, and when a tab is switched away from -------------
+/** Save `buf` (a tab of `g`) if it has unsaved changes. A buffer without a file is left alone: saving it would need a dialog. */
+async function autosaveBuffer(g: Group, buf: Buffer): Promise<void> {
+  if (!buf.dirty || buf.path === null || autosaving.has(buf.key)) return
+  autosaving.add(buf.key)
+  try {
+    await saveFile(false, { g, buf })
+  } finally {
+    autosaving.delete(buf.key)
+  }
+}
+
+window.addEventListener("blur", () => {
+  for (const g of groups) void autosaveBuffer(g, g.active)
+})
+
 function reportRuleErrors(errors: string[]): void {
   if (errors.length) showErrorToUser(errors.map((e) => e.replaceAll("\n", " ")).join("  |  "))
 }
@@ -1235,12 +1377,14 @@ async function loadTextReplace(): Promise<void> {
   refreshAllViews()
 }
 
-const configSettingsPath = async () => `${await configDir()}/settings.json`
+const configSettingsPath = async () => `${await configDir()}/settings.jsonc`
 
 async function openSettingsFile(): Promise<void> {
   const path = await configSettingsPath()
   if ((await invoke<string | null>("read_text_if_exists", { path })) === null) {
-    await invoke("write_text", { path, contents: "{\n}\n" })
+    // Carry over a settings.json from before the move to .jsonc (the old file stays where it is).
+    const legacy = await invoke<string | null>("read_text_if_exists", { path: `${await configDir()}/settings.json` })
+    await invoke("write_text", { path, contents: legacy ?? "{\n}\n" })
   }
   await openPath(path)
 }
@@ -1249,6 +1393,8 @@ async function applySettings(): Promise<void> {
   const settings = await loadSettings(workspace)
   await applyBackground(settings)
   lsp.configure(settings.lsp)
+  indentTable = settings.indent
+  reconfigureIndent()
   // Files opened before their language server was configured (e.g. while the settings were broken).
   for (const b of allBuffers()) {
     if (b.path !== null && lsp.handles(b.path) && !lsp.isOpen(b.path)) {
@@ -1369,6 +1515,139 @@ async function quickOpen(): Promise<void> {
   showPicker(await workspaceItems(), "Go to file")
 }
 
+// ---- Search in workspace and open files (^+!f) ------------------------------------
+interface SearchDoc {
+  label: string // path relative to the workspace (as is when outside it)
+  path: string | null // null = untitled buffer
+  buf: Buffer | null // set for open buffers: what is searched is their text (unsaved edits included), not the file on disk
+  text: string
+}
+
+interface SearchData {
+  docs: SearchDoc[]
+  skipped: string[] // files that could not be read as text (binary, permissions, ...) with the reason
+}
+
+interface SearchHit {
+  doc: SearchDoc
+  line: number // 0-based
+  col: number
+  len: number
+  text: string // the whole line
+}
+
+const SEARCH_LIMIT = 100
+const SEARCH_READERS = 16
+
+/** The text of an open buffer, including edits that are not saved yet. */
+function bufferText(b: Buffer): string {
+  const shown = groups.find((g) => g.active === b)
+  return (shown ? shown.view.state : b.state).doc.toString()
+}
+
+/** Every open buffer, then every workspace file that is not open (read from disk). */
+async function loadSearchData(): Promise<SearchData> {
+  const docs: SearchDoc[] = []
+  const seen = new Set<string>()
+  for (const b of allBuffers()) {
+    if (seen.has(b.key)) continue
+    seen.add(b.key)
+    docs.push({ label: b.path ? relative(b.path) : "untitled.py", path: b.path, buf: b, text: bufferText(b) })
+  }
+  const skipped: string[] = []
+  if (workspace === null) return { docs, skipped }
+  const root = workspace
+  const { files, exclude } = await listWorkspaceFiles(root)
+  const excluded = makeExcluder(exclude)
+  const openPaths = new Set(allBuffers().map((b) => b.path))
+  const todo = files.filter((rel) => baseName(rel) !== ".foldericon.png" && !excluded(rel) && !openPaths.has(`${root}/${rel}`))
+  const found: SearchDoc[] = []
+  let next = 0
+  const reader = async (): Promise<void> => {
+    for (let i = next++; i < todo.length; i = next++) {
+      const path = `${root}/${todo[i]}`
+      try {
+        found.push({ label: todo[i], path, buf: null, text: await invoke<string>("read_text", { path }) })
+      } catch (e) {
+        skipped.push(String(e))
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: SEARCH_READERS }, reader))
+  found.sort((a, b) => (a.label < b.label ? -1 : a.label > b.label ? 1 : 0))
+  return { docs: [...docs, ...found], skipped }
+}
+
+/** Case-insensitive literal search, one hit per matching line, documents in order, stopping after `limit` hits. */
+function findInDocs(docs: SearchDoc[], query: string, limit: number): SearchHit[] {
+  const re = new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi")
+  const hits: SearchHit[] = []
+  for (const doc of docs) {
+    const text = doc.text
+    re.lastIndex = 0
+    let line = 0 // 0-based number of the line that starts at lineStart
+    let lineStart = 0
+    for (let m = re.exec(text); m !== null; m = re.exec(text)) {
+      for (let nl = text.indexOf("\n", lineStart); nl !== -1 && nl < m.index; nl = text.indexOf("\n", lineStart)) {
+        line++
+        lineStart = nl + 1
+      }
+      let lineEnd = text.indexOf("\n", lineStart)
+      if (lineEnd === -1) lineEnd = text.length
+      hits.push({ doc, line, col: m.index - lineStart, len: m[0].length, text: text.slice(lineStart, lineEnd) })
+      if (hits.length >= limit) return hits
+      re.lastIndex = lineEnd + 1
+    }
+  }
+  return hits
+}
+
+function hitLabel(h: SearchHit): string {
+  const start = Math.max(0, h.col - 40) // keep the match visible on long lines
+  return `${h.doc.label}:${h.line + 1}  ${start > 0 ? "…" : ""}${h.text.slice(start, start + 160).trim()}`
+}
+
+async function gotoSearchHit(h: SearchHit): Promise<void> {
+  const range = { start: { line: h.line, character: h.col }, end: { line: h.line, character: h.col + h.len } }
+  if (h.doc.path !== null) return gotoLocation({ path: h.doc.path, range })
+  // An untitled buffer has no path to open: show the buffer itself.
+  if (h.doc.buf === null) throw new Error(`search hit in ${h.doc.label} has neither a path nor a buffer`)
+  activateBuffer(h.doc.buf)
+  const view = focused.view
+  revealSelection(view, lspOffset(view.state.doc, range.start), lspOffset(view.state.doc, range.end))
+}
+
+async function searchEverywhere(): Promise<void> {
+  let data: SearchData | null = null
+  const source = (query: string): Item[] => {
+    const loaded = data
+    if (loaded === null) return [{ label: "Reading files…", run: () => {} }]
+    if (query === "") return []
+    const hits = findInDocs(loaded.docs, query, SEARCH_LIMIT + 1)
+    const items: Item[] = hits.slice(0, SEARCH_LIMIT).map((h) => ({
+      label: hitLabel(h),
+      path: h.doc.path ?? undefined,
+      run: () => gotoSearchHit(h),
+    }))
+    if (hits.length > SEARCH_LIMIT) items.push({ label: `… more than ${SEARCH_LIMIT} matches, type more to narrow them down`, run: () => {} })
+    if (loaded.skipped.length > 0) {
+      items.push({
+        label: `${loaded.skipped.length} file(s) could not be read as text and were not searched (select to see why)`,
+        run: () => showErrorToUser(loaded.skipped.slice(0, 3).join("  |  ")),
+      })
+    }
+    return items
+  }
+  showSearchPicker("Search in workspace and open files", source)
+  try {
+    data = await loadSearchData()
+  } catch (e) {
+    hidePicker()
+    throw e
+  }
+  if (pickerSource === source && !paletteEl.hidden) refreshSearchPicker()
+}
+
 // ---- Picker (command palette and quick open) -----------------------------------
 const paletteEl = document.getElementById("palette")!
 const paletteInput = document.getElementById("palette-input") as HTMLInputElement
@@ -1377,6 +1656,8 @@ let pickerItems: Item[] = []
 let pickerMatches: Item[] = []
 let promptResolve: ((v: string | null) => void) | null = null
 let pickerIndex = 0
+/** Set for a content search: typing asks this for the list (which limits itself) instead of fuzzy-filtering pickerItems. */
+let pickerSource: ((query: string) => Item[]) | null = null
 
 /** Subsequence match; higher is better, -1 means no match. */
 function fuzzy(q: string, s: string): number {
@@ -1404,14 +1685,14 @@ function fuzzyPath(q: string, label: string): number {
 function renderPicker(): void {
   const q = paletteInput.value
   pickerMatches =
-    q === ""
+    pickerSource !== null || q === ""
       ? pickerItems
       : pickerItems
           .map((item) => ({ item, score: fuzzyPath(q, item.label) }))
           .filter((m) => m.score >= 0)
           .sort((a, b) => b.score - a.score)
           .map((m) => m.item)
-  pickerMatches = pickerMatches.slice(0, 100)
+  if (pickerSource === null) pickerMatches = pickerMatches.slice(0, 100)
   pickerIndex = Math.min(pickerIndex, Math.max(0, pickerMatches.length - 1))
   paletteList.replaceChildren(
     ...pickerMatches.map((item, i) => {
@@ -1430,6 +1711,7 @@ function renderPicker(): void {
 exactWheel(paletteList, 20)
 
 function showPicker(items: Item[], placeholder: string): void {
+  pickerSource = null
   pickerItems = items
   paletteInput.placeholder = placeholder
   paletteEl.hidden = false
@@ -1437,6 +1719,21 @@ function showPicker(items: Item[], placeholder: string): void {
   pickerIndex = 0
   renderPicker()
   paletteInput.focus()
+}
+
+/** A picker whose list is computed from what is typed (a content search) instead of fuzzy-filtering fixed items. */
+function showSearchPicker(placeholder: string, source: (query: string) => Item[]): void {
+  showPicker([], placeholder)
+  pickerSource = source
+  refreshSearchPicker()
+}
+
+/** Ask the search picker's source again (what it searches may have finished loading). */
+function refreshSearchPicker(): void {
+  if (pickerSource === null) throw new Error("refreshSearchPicker: the picker is not showing a search")
+  pickerItems = pickerSource(paletteInput.value)
+  pickerIndex = 0
+  renderPicker()
 }
 
 function hidePicker(): void {
@@ -1451,6 +1748,7 @@ function runPicker(item: Item): void {
 
 paletteInput.addEventListener("input", () => {
   if (promptResolve) return
+  if (pickerSource !== null) return refreshSearchPicker()
   pickerIndex = 0
   renderPicker()
 })
@@ -1476,7 +1774,7 @@ paletteInput.addEventListener("keydown", (e) => {
     renderPicker()
     e.preventDefault()
   } else if (e.key === "Enter") {
-    runPicker(pickerMatches[pickerIndex])
+    if (pickerMatches.length > 0) runPicker(pickerMatches[pickerIndex]) // nothing listed (yet): leave the picker open
     e.preventDefault()
   }
 })
@@ -1502,6 +1800,10 @@ interface LaunchPath {
 
 /** Open the files and the folder given on the command line, then load settings that depend on them. */
 async function startup(): Promise<void> {
+  // Files from `e file…` run in one of this editor's terminals.
+  await listen<string[]>("open-files", async (e) => {
+    for (const p of e.payload) await openPath(p)
+  })
   const paths = await invoke<LaunchPath[]>("launch_paths")
   const dirs = paths.filter((p) => p.is_dir)
   if (dirs.length > 1) showErrorToUser(`Only one folder can be opened; ignoring ${dirs.slice(1).map((d) => d.path).join(", ")}`)

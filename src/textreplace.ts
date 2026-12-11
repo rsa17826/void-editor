@@ -66,6 +66,10 @@ export class TextWidget extends WidgetType {
   eq(other: TextWidget) {
     return other.text === this.text && other.cls === this.cls
   }
+  /** The overlay stands in for text, so the editor handles clicks on it like clicks on the text itself. */
+  ignoreEvent() {
+    return false
+  }
   toDOM() {
     const el = document.createElement("span")
     el.className = this.cls

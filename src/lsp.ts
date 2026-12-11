@@ -35,9 +35,13 @@ interface Pending {
 }
 
 class Server {
+  /** How long a server may take to answer `initialize` before the user is told it probably is not a language server. */
+  static startupTimeoutMs = 20000
   private nextId = 1
   private pending = new Map<number, Pending>()
   ready: Promise<void>
+  /** True once the server answered `initialize`; requests that combine servers only wait for these. */
+  up = false
   legend: { tokenTypes: string[]; tokenModifiers: string[] } | null = null
   /** uri -> latest diagnostics and the document version they were computed for */
   diagnostics = new Map<string, { version: number | undefined; items: LspDiagnostic[] }>()
@@ -48,12 +52,21 @@ class Server {
     root: string,
     private onDiagnostics: (uri: string) => void,
     private onApplyEdit: (edit: any) => Promise<void>,
+    onStartFailed: (id: string, error: unknown) => void,
   ) {
     this.ready = this.init(root)
+    this.ready.then(() => (this.up = true), () => {})
+    // Reported once here; the notifications queued behind `ready` then just do not happen.
+    this.ready.catch((e: unknown) => onStartFailed(id, e)) // Tauri commands reject with a plain string
+    const silent = setTimeout(() => {
+      const command = [def.command, ...(def.args ?? [])].join(" ")
+      onStartFailed(id, new Error(`no answer to "initialize" after ${Server.startupTimeoutMs / 1000} s: is \`${command}\` a language server that speaks LSP over stdio? (a linter CLI that reads stdin is not one)`))
+    }, Server.startupTimeoutMs)
+    this.ready.then(() => clearTimeout(silent), () => clearTimeout(silent))
   }
 
   private async init(root: string): Promise<void> {
-    await invoke("lsp_start", { id: this.id, program: this.def.command, args: this.def.args, cwd: root })
+    await invoke("lsp_start", { id: this.id, program: this.def.command, args: this.def.args ?? [], cwd: root })
     const init = await this.request("initialize", {
       processId: null,
       rootUri: pathToUri(root),
@@ -137,12 +150,21 @@ class Server {
   }
 }
 
-/** Starts one server per (language, root) lazily and keeps open documents in sync with it. */
+/** Starts every configured server for a file lazily (one per name and root) and keeps open documents in sync with all of them. */
 export class LspManager {
+  /** For tests: how long to wait for a server's first answer. */
+  static setStartupTimeout(ms: number): void {
+    Server.startupTimeoutMs = ms
+  }
+
   private servers = new Map<string, Server>()
-  private versions = new Map<string, number>() // uri -> version
+  private versions = new Map<string, number>() // uri -> version, the same for every server of that file
   private defs: Record<string, LspDef> = {}
   onDiagnostics: (path: string) => void = () => {}
+  /** A server could not be started or initialised (a missing program, say); the other servers keep working. */
+  onStartFailed: (id: string, error: unknown) => void = (id, e) => {
+    throw new Error(`language server ${id}: ${e instanceof Error ? e.message : String(e)}`)
+  }
   /** Applies a WorkspaceEdit the server asks for (workspace/applyEdit). */
   onApplyEdit: (edit: any) => Promise<void> = () => Promise.reject(new Error("no workspace edit handler"))
 
@@ -156,23 +178,57 @@ export class LspManager {
     this.defs = defs
   }
 
-  private defFor(path: string): [string, LspDef] | null {
+  /** Every configured server that handles the file, in settings order ("*" in `extensions` matches every file). */
+  private defsFor(path: string): [string, LspDef][] {
     const ext = path.split(".").pop()!
-    for (const [name, def] of Object.entries(this.defs)) if (def.extensions.includes(ext)) return [name, def]
-    return null
+    return Object.entries(this.defs).filter(([, def]) => def.extensions.includes(ext) || def.extensions.includes("*"))
   }
 
-  private serverFor(path: string, root: string): Server | null {
-    const found = this.defFor(path)
-    if (!found) return null
-    const [name, def] = found
-    const id = `${name}:${root}`
-    let s = this.servers.get(id)
-    if (!s) {
-      s = new Server(id, def, root, (uri) => this.onDiagnostics(uriToPath(uri)), (edit) => this.onApplyEdit(edit))
-      this.servers.set(id, s)
+  private serversFor(path: string, root: string): Server[] {
+    return this.defsFor(path).map(([name, def]) => {
+      const id = `${name}:${root}`
+      let s = this.servers.get(id)
+      if (!s) {
+        s = new Server(id, def, root, (uri) => this.onDiagnostics(uriToPath(uri)), (edit) => this.onApplyEdit(edit), (i, e) => this.onStartFailed(i, e))
+        this.servers.set(id, s)
+      }
+      return s
+    })
+  }
+
+  /**
+   * The servers of the file that are initialised. A server that is still starting, never answers (a program that is not
+   * a language server) or failed must not hold up the others, so combined requests skip it; only when none is up yet
+   * is the first one to come up waited for.
+   */
+  private async liveServers(path: string, root: string): Promise<Server[]> {
+    const all = this.serversFor(path, root)
+    if (all.length === 0) throw new Error(`no language server configured for ${path}`)
+    if (!all.some((s) => s.up)) {
+      try {
+        await Promise.any(all.map((s) => s.ready))
+      } catch (e) {
+        throw (e as AggregateError).errors[0]
+      }
     }
+    return all.filter((s) => s.up)
+  }
+
+  /** Runs `fn` once the server is up; if it never comes up that was reported by `onStartFailed` already. */
+  private afterReady(s: Server, fn: () => void): void {
+    s.ready.then(fn, () => {})
+  }
+
+  /** The server named `name` (its id is `<name>:<root>`), which must handle the file. */
+  private serverNamed(name: string, path: string, root: string): Server {
+    const s = this.serversFor(path, root).find((x) => x.id === `${name}:${root}`)
+    if (!s) throw new Error(`language server "${name}" does not handle ${path}`)
     return s
+  }
+
+  /** Name (as in settings) of a server id. */
+  static nameOf(id: string): string {
+    return id.slice(0, id.indexOf(":"))
   }
 
   isOpen(path: string): boolean {
@@ -180,83 +236,136 @@ export class LspManager {
   }
 
   handles(path: string): boolean {
-    return this.defFor(path) !== null
+    return this.defsFor(path).length > 0
   }
 
   open(path: string, root: string, text: string): void {
-    const s = this.serverFor(path, root)
-    if (!s) return
     const uri = pathToUri(path)
     this.versions.set(uri, 1)
-    void s.ready.then(() =>
-      s.notify("textDocument/didOpen", {
-        textDocument: { uri, languageId: s.def.languageId, version: 1, text },
-      }),
-    )
+    for (const s of this.serversFor(path, root)) {
+      this.afterReady(s, () =>
+        s.notify("textDocument/didOpen", {
+          textDocument: { uri, languageId: s.def.languageId, version: 1, text },
+        }),
+      )
+    }
   }
 
   change(path: string, root: string, text: string): void {
-    const s = this.serverFor(path, root)
-    if (!s) return
     const uri = pathToUri(path)
     const version = this.versions.get(uri)
     if (version === undefined) throw new Error(`lsp: ${path} changed before it was opened`)
     this.versions.set(uri, version + 1)
-    void s.ready.then(() =>
-      s.notify("textDocument/didChange", {
-        textDocument: { uri, version: version + 1 },
-        contentChanges: [{ text }],
-      }),
-    )
+    for (const s of this.serversFor(path, root)) {
+      this.afterReady(s, () =>
+        s.notify("textDocument/didChange", {
+          textDocument: { uri, version: version + 1 },
+          contentChanges: [{ text }],
+        }),
+      )
+    }
   }
 
   save(path: string, root: string, text: string): void {
-    const s = this.serverFor(path, root)
-    if (!s) return
-    void s.ready.then(() => s.notify("textDocument/didSave", { textDocument: { uri: pathToUri(path) }, text }))
+    for (const s of this.serversFor(path, root)) {
+      this.afterReady(s, () => s.notify("textDocument/didSave", { textDocument: { uri: pathToUri(path) }, text }))
+    }
   }
 
-  /** Diagnostics for `path`, or null when the server's are for an older version of the text. */
-  diagnosticsFor(path: string, root: string): LspDiagnostic[] | null {
-    const s = this.serverFor(path, root)
-    if (!s) return []
+  /**
+   * The latest diagnostics of each server that handles `path`. A server whose diagnostics are for an older version of
+   * the text is left out (it publishes again for the current one), and so is a server that has not published yet.
+   */
+  diagnosticsByServer(path: string, root: string): { server: string; items: LspDiagnostic[] }[] {
     const uri = pathToUri(path)
-    const d = s.diagnostics.get(uri)
-    if (!d) return []
-    if (d.version !== undefined && d.version !== this.versions.get(uri)) return null
-    return d.items
+    const out: { server: string; items: LspDiagnostic[] }[] = []
+    for (const s of this.serversFor(path, root)) {
+      const d = s.diagnostics.get(uri)
+      if (!d) continue
+      if (d.version !== undefined && d.version !== this.versions.get(uri)) continue
+      out.push({ server: s.id, items: d.items })
+    }
+    return out
   }
 
   currentVersion(path: string): number | undefined {
     return this.versions.get(pathToUri(path))
   }
 
-  /** Decoded semantic tokens of the whole file, or null when the server has none. */
+  /** Decoded semantic tokens of the whole file from every server that has them, or null when none does. */
   async semanticTokens(path: string, root: string) {
-    const s = this.serverFor(path, root)
-    if (!s) return null
-    await s.ready
-    if (!s.legend) return null
     const version = this.versions.get(pathToUri(path))
-    const res = await s.request("textDocument/semanticTokens/full", { textDocument: { uri: pathToUri(path) } })
-    if (res === null) return null
-    const out: { line: number; start: number; length: number; type: string }[] = []
-    let line = 0
-    let start = 0
-    const d: number[] = res.data
-    for (let i = 0; i < d.length; i += 5) {
-      line += d[i]
-      start = d[i] === 0 ? start + d[i + 1] : d[i + 1]
-      out.push({ line, start, length: d[i + 2], type: s.legend.tokenTypes[d[i + 3]] })
-    }
-    return { version, tokens: out }
+    const all = await this.settled(
+      (await this.liveServers(path, root)).map(async (s) => {
+        if (!s.legend) return null
+        const res = await s.request("textDocument/semanticTokens/full", { textDocument: { uri: pathToUri(path) } })
+        if (res === null) return null
+        const out: { line: number; start: number; length: number; type: string }[] = []
+        let line = 0
+        let start = 0
+        const d: number[] = res.data
+        for (let i = 0; i < d.length; i += 5) {
+          line += d[i]
+          start = d[i] === 0 ? start + d[i + 1] : d[i + 1]
+          out.push({ line, start, length: d[i + 2], type: s.legend.tokenTypes[d[i + 3]] })
+        }
+        return out
+      }),
+    )
+    const lists = all.filter((l): l is NonNullable<typeof l> => l !== null)
+    if (lists.length === 0) return null
+    return { version, tokens: lists.flat() }
   }
 
-  /** Any request on the server that handles `path`. */
-  call(method: string, path: string, root: string, params: unknown): Promise<any> {
-    const s = this.serverFor(path, root)
-    if (!s) throw new Error(`no language server configured for ${path}`)
+  /**
+   * Runs every promise; the ones that fail are dropped (a server without that feature answers "method not found"),
+   * but when all of them fail the first error is thrown, so a missing or broken server is not silent.
+   */
+  private async settled<T>(promises: Promise<T>[]): Promise<T[]> {
+    const ok: T[] = []
+    let firstError: unknown
+    let failed = false
+    await Promise.all(
+      promises.map((p) =>
+        p.then(
+          (v) => void ok.push(v),
+          (e) => {
+            if (!failed) firstError = e
+            failed = true
+          },
+        ),
+      ),
+    )
+    if (ok.length === 0 && failed) throw firstError
+    return ok
+  }
+
+  /** A request to one server: the one named `server` (an id from `callAll`), or the first configured for the file. */
+  call(method: string, path: string, root: string, params: unknown, server?: string): Promise<any> {
+    const servers = this.serversFor(path, root)
+    if (servers.length === 0) throw new Error(`no language server configured for ${path}`)
+    const s = server === undefined ? servers[0] : servers.find((x) => x.id === server)
+    if (!s) throw new Error(`language server ${server} does not handle ${path}`)
     return s.request(method, params)
+  }
+
+  /**
+   * The same request to every server of the file; `params` may depend on the server (its id is passed).
+   * Servers that cannot answer are left out (see `settled`).
+   */
+  async callAll(
+    method: string,
+    path: string,
+    root: string,
+    params: unknown | ((server: string) => unknown),
+  ): Promise<{ server: string; result: any }[]> {
+    const servers = await this.liveServers(path, root)
+    return this.settled(
+      servers.map(async (s) => ({
+        server: s.id,
+        result: await s.request(method, typeof params === "function" ? (params as (id: string) => unknown)(s.id) : params),
+      })),
+    )
   }
 
   async locations(
@@ -265,13 +374,21 @@ export class LspManager {
     root: string,
     pos: LspPosition,
   ): Promise<LspLocation[]> {
-    const s = this.serverFor(path, root)
-    if (!s) throw new Error(`no language server configured for ${path}`)
     const params: any = { textDocument: { uri: pathToUri(path) }, position: pos }
     if (method === "textDocument/references") params.context = { includeDeclaration: true }
-    const res = await s.request(method, params)
-    if (res === null) return []
-    const arr = Array.isArray(res) ? res : [res]
-    return arr.map((l: any) => ({ path: uriToPath(l.uri ?? l.targetUri), range: l.range ?? l.targetSelectionRange }))
+    const answers = await this.callAll(method, path, root, params)
+    const seen = new Set<string>()
+    const out: LspLocation[] = []
+    for (const { result } of answers) {
+      if (result === null) continue
+      for (const l of Array.isArray(result) ? result : [result]) {
+        const loc = { path: uriToPath(l.uri ?? l.targetUri), range: l.range ?? l.targetSelectionRange }
+        const key = `${loc.path}:${loc.range.start.line}:${loc.range.start.character}:${loc.range.end.line}:${loc.range.end.character}`
+        if (seen.has(key)) continue
+        seen.add(key)
+        out.push(loc)
+      }
+    }
+    return out
   }
 }

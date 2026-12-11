@@ -24,8 +24,13 @@ src-tauri/           Rust shell (read_text / write_text commands, dialog plugin)
 ## More keys
 ^k o open folder, ^p go to file in workspace, ^tab / ^+tab next / previous file, ^k u close all, ^w close file,
 ^\ split right (same file, kept in sync), ^!left / ^!right move the active tab to the split on that side
-(creates a split if there is none, removes a split that becomes empty), !left / !right focus the split on that side,
-+!i cursor at the end of each selected line.
+(creates a split if there is none, removes a split that becomes empty), !left / !right go back / forward through the
+cursor history (same as the browser back / forward keys and the mouse side buttons), +!i show the active file in the file manager, palette "Add Cursors to Line Ends" (was +!i) puts a cursor at the end of each
+selected line, ^+!f search the workspace and all open files, ^+j maximize / restore the terminal panes.
+^c / ^x without a selection copy / cut the whole line; pasting that puts it above the cursor's line.
+F8 / !f8 select the next / previous error, warning or info of the file (wraps around); the status bar shows how many of each the active file has, next to Ln/Col. ^/ toggles comments in JSON/JSONC (`//`) and in `#` comment files (shell, nix, toml, Makefile, ...); for a file type with no known comment syntax it says so instead of selecting everything. ^' cycles the string under the cursor through ' " ` (re-escaping what is inside). The palette has "Format Selection as Case" for lowercase, UPPERCASE, Title, Sentence, swap, camelCase, PascalCase, snake_case, CONSTANT_CASE, kebab-case, Train-Case, dot.case and path/case (on the selection, or the word under each cursor). ^+enter inserts a line above, ^g goes to a line, Insert toggles overtype (block cursor). Tab / +tab / ^] / ^[ indent by the `indent` setting.
+
+`e file1 file2` run from a terminal inside the editor opens the files in that same window (a folder, or a run from outside the editor, still opens a new window). This assumes `e` starts this binary with its environment inherited.
 
 ## Icons
 Put the icon theme extension's folder under `public/icons/` (keep its layout) and set `ICON_THEME_PATH` in `src/config.ts`
@@ -33,9 +38,21 @@ to its theme json. A tiny built-in theme is in `public/icons/icon-theme.json`. A
 that folder's icon (and for everything below it) in tabs and in the ^p list.
 
 ## Settings
-`~/.config/dev.rsa17826.void-editor/settings.json` and `<workspace>/.void/settings.json` (strict JSON, the workspace one wins):
+`~/.config/dev.rsa17826.void-editor/settings.jsonc` and `<workspace>/.void/settings.jsonc` (JSONC: comments and trailing commas are fine; the workspace one wins; a `settings.json` is still read where there is no `.jsonc` next to it):
     { "files.exclude": { "**/*.pyc": true, "**/.git": false } }
 Same globs as VS Code (`**`, `*`, `?`, `{a,b}`). Read on every ^p. Alt + wheel scrolls 4x faster.
+
+## Math on selections
+
+Ctrl+Shift+M or the palette command "Math on Selections" (ported from the VS Code extension, `src/selmath.ts`): select text, run it, type an equation. Every number in the selection(s) is replaced by the result, exactly (no floating point errors): `$` is the number (put in front for you when missing, so `/2` is `$/2`), `i` its index. Supports `+ - * / % ^ **`, parentheses, hex, `floor ceil round int`, and duration units (`1h`, `/m`). A comparison like `$>3` keeps only the matching numbers selected instead of editing. The new numbers end up selected.
+
+## Sort lines
+
+`!s,!a` / `!s,!d` (Alt+S then Alt+A / Alt+D) or the palette commands "Sort Lines Ascending (natural)" / "Sort Lines Descending (natural)" (ported from the VS Code extension "line-sorter", `src/linesort.ts`). Numbers inside lines compare as numbers (`a2` before `a10`, negatives and decimals too). Lines touched by a selection are ordered by the part of each line inside the selection; separate selections are sorted separately; with nothing selected the whole file is sorted. Cursors stay on the same text when its line moves.
+
+## Indent
+
+`"indent": { "*": 4, "js": 2, "ts": 2, "json": 2, "html": 2, "go": -2 }` in settings.jsonc: spaces per indent by file extension, `"*"` for the rest (required, 4 by default). A negative number indents with a tab character that is drawn that many columns wide (`-2` = `\t` shown as 2). It sets what Tab, +tab, ^], ^[ and the indent after Enter use, and the width existing tabs are drawn at.
 
 ## auto-regex and formatters
 Rules go in comments of the file you edit (`# @name`, `# @regex`, `# @replace`, `# @flags`, `# @full`, `# @untilfail`, `# @file`,
@@ -44,7 +61,7 @@ Rules go in comments of the file you edit (`# @name`, `# @regex`, `# @replace`, 
 `@info/@warn/@error` rules show as squiggles and gutter markers while you type. Not ported: @js shadow-file language features,
 prettier for @js blocks, `@` completion, folding, and the TextMate grammar for rule files.
 
-settings.json (global or `<workspace>/.void/settings.json`):
+settings.jsonc (global or `<workspace>/.void/settings.jsonc`):
     {
       "formatters": { "py": ["autoregex", "ruff", "pybrace"], "*": ["autoregex"] },
       "formatterDefs": { "ruff": { "program": "ruff", "args": ["format", "--stdin-filename", "{file}", "-"] } },
@@ -75,6 +92,12 @@ Hovering a split focuses it (unless the palette is open).
 
 Add another entry (e.g. `rust-analyzer`) to get the same features for other languages; highlighting for them still needs a CodeMirror language package. The server root is the open folder, or the file's folder if none is open.
 
+A file can have more than one server: every `lsp` entry whose `extensions` contains the file's extension runs for it, and `"*"` in `extensions` matches every file (for something like a spell checker). Settings order decides which one is "first". Diagnostics, hover text, completions and code actions from all of them are combined (code actions run on the server that offered them); definitions and references are merged without duplicates; semantic colours come from every server that has them; rename and anything else goes to the first. A server that is missing or fails to start is reported once and the others keep working.
+
+```jsonc
+{ "lsp": { "typos": { "command": "typos-lsp", "args": [], "extensions": ["*"], "languageId": "plaintext" } } }
+```
+
 Ctrl+N new file. Ctrl+U / Ctrl+Shift+U (and the BrowserBack/BrowserForward keys, XF86Back/Forward) move through the cross-file cursor history. Mouse back/forward buttons (or the Navigate Back/Forward commands) walk a cursor history shared by all files; Alt+Up/Down move lines, Shift+Alt+Up/Down duplicate them.
 
 Also: hover shows token info, F2 renames the token under the cursor (edits open as unsaved buffers), autocomplete pops up while typing (Enter/Tab accepts), F12 on a definition shows its references, and jumps only scroll when the target is outside the middle 66% of the view, then centre it.
@@ -102,7 +125,7 @@ In settings: `"background.image": "/path/bg.png"`, `"background.sticker": "/path
 
 ## More keys
 
-Ctrl+. opens the language server's code actions for the selection/cursor (quick fixes, refactors); Ctrl+, opens (and creates, if missing) the user `settings.json`, and saving it re-applies background, owoify and language-server settings. Files changed by other programs are reloaded within a second; if you have unsaved edits in that file you are asked first.
+Ctrl+. opens the language server's code actions for the selection/cursor (quick fixes, refactors); Ctrl+, opens (and creates, if missing, copying an old `settings.json` into it) the user `settings.jsonc`, and saving it re-applies background, owoify and language-server settings. Files changed by other programs are reloaded within a second; if you have unsaved edits in that file you are asked first.
 
 Settings files may contain `//` and `/* */` comments and trailing commas. A broken settings file never blocks saving or opening files; the error is shown in the status bar. Code-action commands that the server expects the editor to run itself are handled in `CLIENT_COMMANDS` (`src/main.ts`; currently `json.sort`).
 

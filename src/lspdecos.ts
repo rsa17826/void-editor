@@ -1,4 +1,4 @@
-import { type Text, StateEffect, StateField } from "@codemirror/state"
+import { type Text, Prec, StateEffect, StateField } from "@codemirror/state"
 import { Decoration, type DecorationSet, EditorView } from "@codemirror/view"
 
 // State that comes from the language server: semantic colours, diagnostics, and dimmed unused code.
@@ -14,6 +14,8 @@ export interface LspDiag {
   source?: string
   /** 1 = unnecessary (unused code), 2 = deprecated */
   tags?: number[]
+  /** The language server (its id) the diagnostic is from; each server's set is replaced on its own. */
+  server: string
 }
 
 export interface LspDecos {
@@ -23,7 +25,7 @@ export interface LspDecos {
 }
 
 export const setSemantic = StateEffect.define<DecorationSet>()
-export const setDiags = StateEffect.define<LspDiag[]>()
+export const setDiags = StateEffect.define<{ server: string; diags: LspDiag[] }>()
 
 export const isUnused = (d: { tags?: number[]; message: string }) =>
   d.tags?.includes(1) || /declared and not used|imported and not used/.test(d.message)
@@ -53,14 +55,20 @@ export const lspDecoField = StateField.define<LspDecos>({
     for (const e of tr.effects) {
       if (e.is(setSemantic)) sem = e.value
       else if (e.is(setDiags)) {
-        diags = e.value
+        const { server, diags: fresh } = e.value
+        diags = [...diags.filter((d) => d.server !== server), ...fresh].sort((a, b) => a.from - b.from)
         diagsChanged = true
       }
     }
     if (diagsChanged) dim = buildDim(diags)
     return sem === v.sem && dim === v.dim && diags === v.diags ? v : { sem, dim, diags }
   },
-  provide: (f) => [EditorView.decorations.from(f, (v) => v.sem), EditorView.decorations.from(f, (v) => v.dim)],
+  provide: (f) => [
+    // The syntax highlighter is Prec.high and a higher-precedence mark becomes the inner element, whose colour wins.
+    // Below it the semantic colour would only show where no syntax style applies (i.e. on the text overlay widgets).
+    Prec.highest(EditorView.decorations.from(f, (v) => v.sem)),
+    EditorView.decorations.from(f, (v) => v.dim),
+  ],
 })
 
 /** Offset of an LSP position; a column past the end of the line means the end of the line (as the spec says). */
