@@ -18,7 +18,8 @@
         go
         ruff
         prettier
-        eslint
+        # eslint
+        basedpyright
       ];
       system = "x86_64-linux";
       pkgs = import nixpkgs { inherit system; };

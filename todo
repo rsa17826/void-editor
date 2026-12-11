@@ -1,10 +1,11 @@
-also make ^+enter make new line above
-and make it so when creating a new line it doesn't indent 2 spaces farther than it should and make tab,+tab,^],^[ indent by 2 instead of always 4
-also copying from the terminal doesn't copy newlines
-also make ins toggle overtype mode
-also make ^g for go to line
 also make ^+o for jump to token/symbol def thing
 opening a temp file and splitting it, closing the original instance of it gives a warning instead of the final instance
 make the new terminal split right of the active terminal
 files can show as unsaved without editing anything sometimes
 editing then undoing with ^z or not, if file is same as on disk it should not be shown as unsaved
+^tab and ^+tab not cycling tabs
+^+t reopen last closed tab
+tab not indenting and +tab not deindenting
+" and ( and { and [ not autoclosing
+hover tooltips have smoothscroll
+make open folder start in ~ instead of recents
