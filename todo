@@ -7,8 +7,9 @@ editing then undoing with ^z or not, if file is same as on disk it should not be
 ^+t reopen last closed tab
 tab not indenting and +tab not deindenting
 " and ( and { and [ not autoclosing
-hover tooltips have smoothscroll
-make open folder start in ~ instead of recents
-clicking on the top part of the window with the tabs but not on a tab defocuses the tab
+hover tooltips have smoothscroll - nothing should ever have smoothscroll
+make folder picker start in ~ instead of recents
+clicking on the top part of the window with the tabs but not on a tab, or on the bottom bar defocuses the active pane, some pane should always be active
 using ^p then esc while focused on terminal focus should go back to that terminal
 save on focus loss doesn't work for when focusing a terminal or other tab, only works when focusing another app
+the bottom tab has the ✖ 0 render higher than it should and the ⚠ 1 render lower than it should, the ℹ 0 is at the correct height
