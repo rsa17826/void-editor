@@ -1,7 +1,7 @@
 also make ^+o for jump to token/symbol def thing
-opening a temp file and splitting it, closing the original instance of it gives a warning instead of the final instance
-make the new terminal split right of the active terminal
-files can show as unsaved without editing anything sometimes
+opening a temp file and splitting it, closing the original instance of it gives a warning about unsaved data instead of the final instance that gets closed
+make the new terminal split right of the active terminal instead of always to the rightmost
+files can show as unsaved without editing anything sometimes - don't know the cause
 editing then undoing with ^z or not, if file is same as on disk it should not be shown as unsaved
 ^tab and ^+tab not cycling tabs
 ^+t reopen last closed tab
@@ -13,3 +13,5 @@ clicking on the top part of the window with the tabs but not on a tab, or on the
 using ^p then esc while focused on terminal focus should go back to that terminal
 save on focus loss doesn't work for when focusing a terminal or other tab, only works when focusing another app
 the bottom tab has the ✖ 0 render higher than it should and the ⚠ 1 render lower than it should, the ℹ 0 is at the correct height
+shortcuts like ^k,o, and ^n, and all others that interact with things not related to a specific tab should work while focused on a terminal pane, so not things like !s,!a which are spesificly for file panes
+
