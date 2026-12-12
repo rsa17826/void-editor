@@ -23,6 +23,15 @@ export interface LspLocation {
   range: LspRange
 }
 
+/** One entry of a file's outline (textDocument/documentSymbol), flattened; `container` is the enclosing symbol's name. */
+export interface LspSymbol {
+  name: string
+  kind: number
+  container: string
+  /** Where the name is: what to jump to. */
+  range: LspRange
+}
+
 export const pathToUri = (p: string) => "file://" + p.split("/").map(encodeURIComponent).join("/")
 export const uriToPath = (u: string) => {
   if (!u.startsWith("file://")) throw new Error(`unsupported uri ${u}`)
@@ -76,6 +85,7 @@ class Server {
         workspace: { workspaceEdit: { documentChanges: false }, applyEdit: true },
         textDocument: {
           synchronization: { didSave: true },
+          documentSymbol: { hierarchicalDocumentSymbolSupport: true },
           publishDiagnostics: { versionSupport: true, tagSupport: { valueSet: [1, 2] } },
           semanticTokens: {
             requests: { full: true },
@@ -366,6 +376,31 @@ export class LspManager {
         result: await s.request(method, typeof params === "function" ? (params as (id: string) => unknown)(s.id) : params),
       })),
     )
+  }
+
+  /** Every symbol of the file (nested ones included), in file order, from all of its servers. */
+  async documentSymbols(path: string, root: string): Promise<LspSymbol[]> {
+    const answers = await this.callAll("textDocument/documentSymbol", path, root, { textDocument: { uri: pathToUri(path) } })
+    const seen = new Set<string>()
+    const out: LspSymbol[] = []
+    const add = (s: LspSymbol) => {
+      const key = `${s.kind}:${s.name}:${s.range.start.line}:${s.range.start.character}`
+      if (seen.has(key)) return
+      seen.add(key)
+      out.push(s)
+    }
+    // DocumentSymbol has children and selectionRange; SymbolInformation has location and containerName.
+    const walk = (list: any[], container: string) => {
+      for (const s of list) {
+        if (s.location) add({ name: s.name, kind: s.kind, container: s.containerName ?? "", range: s.location.range })
+        else {
+          add({ name: s.name, kind: s.kind, container, range: s.selectionRange })
+          walk(s.children ?? [], s.name)
+        }
+      }
+    }
+    for (const { result } of answers) if (result !== null) walk(result, "")
+    return out.sort((a, b) => a.range.start.line - b.range.start.line || a.range.start.character - b.range.start.character)
   }
 
   async locations(

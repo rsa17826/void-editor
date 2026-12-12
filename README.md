@@ -22,7 +22,7 @@ src/main.ts          editor setup, keymap, file ops, palette
 src-tauri/           Rust shell (read_text / write_text commands, dialog plugin)
 
 ## More keys
-^k o open folder, ^p go to file in workspace, ^tab / ^+tab next / previous file, ^k u close all, ^w close file,
+^k o open folder (the picker starts in ~), ^p go to file in workspace, ^+o go to symbol in the file (needs a language server), ^+t reopen the last closed file, ^tab / ^+tab next / previous file, ^k u close all, ^w close file,
 ^\ split right (same file, kept in sync), ^!left / ^!right move the active tab to the split on that side
 (creates a split if there is none, removes a split that becomes empty), !left / !right go back / forward through the
 cursor history (same as the browser back / forward keys and the mouse side buttons), +!i show the active file in the file manager, palette "Add Cursors to Line Ends" (was +!i) puts a cursor at the end of each
@@ -104,7 +104,7 @@ Also: hover shows token info, F2 renames the token under the cursor (edits open 
 
 ## Terminal
 
-Ctrl+` shows/hides a terminal panel at the bottom (the shells keep running while hidden). Ctrl+\ while a terminal is focused splits it; the command palette has "Terminal: New" and "Terminal: Kill" (kills the focused terminal; the panel closes with the last one). Terminals start in the open folder using `$SHELL`. Ctrl+P and Ctrl+Shift+P work from inside a terminal.
+Ctrl+` shows/hides a terminal panel at the bottom (the shells keep running while hidden). Ctrl+\ while a terminal is focused splits it; the command palette has "Terminal: New" and "Terminal: Kill" (kills the focused terminal; the panel closes with the last one). Terminals start in the open folder using `$SHELL`. Ctrl+\ splits to the right of the focused terminal. The shortcuts that are not about one file (^n, ^o, ^k o, ^k u, ^p, ^+p, ^+o, ^+t, ^+!f, ^, and ^tab / ^+tab) work from inside a terminal; ^k followed by any other key reaches the shell as ^k, then that key. Closing the picker (Esc) gives the focus back to the terminal it was opened from.
 
 ## Semantic colours
 
@@ -125,7 +125,7 @@ In settings: `"background.image": "/path/bg.png"`, `"background.sticker": "/path
 
 ## More keys
 
-Ctrl+. opens the language server's code actions for the selection/cursor (quick fixes, refactors); Ctrl+, opens (and creates, if missing, copying an old `settings.json` into it) the user `settings.jsonc`, and saving it re-applies background, owoify and language-server settings. Files changed by other programs are reloaded within a second; if you have unsaved edits in that file you are asked first.
+Ctrl+. opens the language server's code actions for the selection/cursor (quick fixes, refactors); Ctrl+, opens (and creates, if missing, copying an old `settings.json` into it) the user `settings.jsonc`, and saving it re-applies background, owoify and language-server settings. A file counts as unsaved only while its text differs from what is on disk (typing and then undoing leaves it saved), and it is saved when the focus leaves its editor for a terminal, another split or another window. Errors in the status bar start with the time they happened. Files changed by other programs are reloaded within a second; if you have unsaved edits in that file you are asked first.
 
 Settings files may contain `//` and `/* */` comments and trailing commas. A broken settings file never blocks saving or opening files; the error is shown in the status bar. Code-action commands that the server expects the editor to run itself are handled in `CLIENT_COMMANDS` (`src/main.ts`; currently `json.sort`).
 

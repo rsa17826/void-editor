@@ -46,6 +46,7 @@ import {
 import { python } from "@codemirror/lang-python"
 import { invoke } from "@tauri-apps/api/core"
 import { listen } from "@tauri-apps/api/event"
+import { homeDir } from "@tauri-apps/api/path"
 import { ask, open, save } from "@tauri-apps/plugin-dialog"
 import { cursorsAtLineEnds, deleteLines, insertLineAbove } from "./lines.ts"
 import { fileIconUrl, folderIconUrlFor, iconImg, initIconTheme, loadFolderIcons } from "./icons.ts"
@@ -70,13 +71,13 @@ import { html } from "@codemirror/lang-html"
 import { markdown } from "@codemirror/lang-markdown"
 import { yaml } from "@codemirror/lang-yaml"
 import { rust } from "@codemirror/lang-rust"
-import { acceptCompletion, autocompletion, type Completion, type CompletionContext } from "@codemirror/autocomplete"
+import { acceptCompletion, autocompletion, closeBrackets, closeBracketsKeymap, type Completion, type CompletionContext } from "@codemirror/autocomplete"
 import { hoverTooltip } from "@codemirror/view"
 import { pairSelectOnDoubleClick } from "./pairselect.ts"
 import { copyCursorLines, copyLines, hasSelection, pasteCopiedLines } from "./linecopy.ts"
 import { applyBackground } from "./background.ts"
 import { lspDecoField, lspOffset, setDiags, setSemantic, type LspDiag } from "./lspdecos.ts"
-import { configureTerminals, killTerminal, newTerminal, terminalHasFocus, toggleTerminal, toggleTerminalMaximized } from "./terminal.ts"
+import { configureTerminals, focusTerminal, killTerminal, newTerminal, sendToFocusedTerminal, terminalHasFocus, terminalVisible, toggleTerminal, toggleTerminalMaximized } from "./terminal.ts"
 import { LspManager, pathToUri, uriToPath, type LspDiagnostic, type LspLocation } from "./lsp.ts"
 import { voidTheme } from "./theme.ts"
 import { formatPython, pybraceExtension, pybraceField } from "./pybrace.ts"
@@ -97,8 +98,21 @@ const errorEl = document.getElementById("error")!
 const infoEl = document.getElementById("info")!
 const editorsEl = document.getElementById("editors")!
 
+/** The message shown in the status bar right now, without its timestamp ("" when none). */
+let shownError = ""
+const pad2 = (n: number) => String(n).padStart(2, "0")
+
+/** Shows `msg` with the time it happened; an empty message clears the status bar. */
 function showErrorToUser(msg: string): void {
-  errorEl.textContent = msg
+  shownError = msg
+  if (msg === "") {
+    errorEl.textContent = ""
+    errorEl.title = ""
+    return
+  }
+  const now = new Date()
+  errorEl.textContent = `${pad2(now.getHours())}:${pad2(now.getMinutes())}:${pad2(now.getSeconds())}  ${msg}`
+  errorEl.title = `${now.toLocaleString()}\n${msg}` // the bar cuts long messages off
 }
 window.addEventListener("error", (e) => showErrorToUser(e.message))
 window.addEventListener("unhandledrejection", (e) =>
@@ -132,6 +146,15 @@ let untitledCount = 0
 const baseName = (p: string | null) => (p ? p.split(/[\\/]/).pop()! : "untitled.py")
 const allBuffers = () => groups.flatMap((g) => g.buffers)
 const groupOfView = (v: EditorView) => groups.find((g) => g.view === v)!
+
+/**
+ * Buffer key -> the text last read from or written to disk (empty for a new untitled buffer).
+ * A buffer counts as unsaved exactly when its text differs from this, so editing and then undoing is not "unsaved".
+ */
+const diskDocs = new Map<string, Text>()
+
+/** The current text of a buffer: its view's while it is shown, its stored state's otherwise. */
+const liveDoc = (b: Buffer): Text => (groups.find((g) => g.active === b)?.view.state ?? b.state).doc
 
 /** Marks changes copied from another view of the same file, so they are not copied back. */
 const synced = Annotation.define<boolean>()
@@ -397,6 +420,16 @@ configureTerminals(
   () => workspace ?? "",
   () => focused.view.focus(),
 )
+// CodeMirror's tab-focus mode (Ctrl+M, or Escape for two seconds) makes it ignore Tab, +Tab, ^Tab and ^+Tab, so they stop
+// indenting and switching tabs. This editor never wants that: switch it off before the key reaches CodeMirror.
+window.addEventListener(
+  "keydown",
+  (e) => {
+    if (e.key === "Tab") for (const g of groups) g.view.setTabFocusMode(false)
+  },
+  true,
+)
+
 window.addEventListener(
   "keydown",
   (e) => {
@@ -404,10 +437,103 @@ window.addEventListener(
     const stop = () => (e.preventDefault(), e.stopPropagation())
     if (e.code === "Backquote") (stop(), void toggleTerminal())
     else if (e.code === "Backslash" && terminalHasFocus()) (stop(), void newTerminal())
-    else if (e.code === "KeyP" && terminalHasFocus()) (stop(), e.shiftKey ? showPicker(commands, "Type a command") : void quickOpen())
     else if (e.code === "KeyJ" && e.shiftKey) (stop(), toggleTerminalMaximized()) // throws (and is shown) when no terminal is open
   },
   true,
+)
+
+// ---- App shortcuts: not tied to one file pane, so they work wherever the focus is (an editor, a terminal, nowhere) -----
+const CHORD_PREFIX = "Mod-k "
+/** How long a terminal waits for the key after Ctrl+K before giving the Ctrl+K to the shell after all. */
+const CHORD_TIMEOUT_MS = 2000
+/** When Ctrl+K was pressed and the key that completes the chord is awaited; 0 when no chord is pending. */
+let chordStartedAt = 0
+
+/** Does the keydown `e` match one key of a CodeMirror style binding such as "Mod-Shift-p", "Ctrl-Tab" or "o"? */
+function stepMatches(e: KeyboardEvent, step: string): boolean {
+  const parts = step.split("-")
+  const key = parts.pop()!
+  const mods = new Set(parts)
+  const ctrl = mods.has("Mod") || mods.has("Ctrl")
+  if (e.ctrlKey !== ctrl || e.shiftKey !== mods.has("Shift") || e.altKey !== mods.has("Alt") || e.metaKey) return false
+  return e.key.toLowerCase() === key.toLowerCase() || e.code === key
+}
+
+/** Handles `e` as an app shortcut. True when it was one (and so must reach neither the editor nor the shell). */
+function runAppShortcut(e: KeyboardEvent): boolean {
+  if (e.key === "Control" || e.key === "Shift" || e.key === "Alt" || e.key === "Meta") return false
+  const stop = () => (e.preventDefault(), e.stopPropagation())
+  if (chordStartedAt !== 0) {
+    const fresh = Date.now() - chordStartedAt <= CHORD_TIMEOUT_MS
+    chordStartedAt = 0
+    const second = appShortcuts.find((s) => s.keys.startsWith(CHORD_PREFIX) && stepMatches(e, s.keys.slice(CHORD_PREFIX.length)))
+    if (fresh && second) return (stop(), void second.run(), true)
+    // Not a chord after all: a shell gets the Ctrl+K it was denied, then this key as it normally would.
+    if (fresh && terminalHasFocus()) sendToFocusedTerminal("\x0b")
+    return false
+  }
+  if (stepMatches(e, "Mod-k")) {
+    stop()
+    const startedAt = (chordStartedAt = Date.now())
+    setTimeout(() => {
+      if (chordStartedAt !== startedAt) return
+      chordStartedAt = 0
+      if (terminalHasFocus()) sendToFocusedTerminal("\x0b")
+    }, CHORD_TIMEOUT_MS)
+    return true
+  }
+  const hit = appShortcuts.find((s) => !s.keys.includes(" ") && stepMatches(e, s.keys))
+  if (!hit) return false
+  stop()
+  void hit.run()
+  return true
+}
+
+// The picker's own input handles its keys itself.
+window.addEventListener("keydown", (e) => void (!paletteEl.contains(e.target as Node) && runAppShortcut(e)), true)
+
+// ---- Focus: some pane (an editor or a terminal) always has it --------------------------------------------------------
+// Clicking something that cannot take focus (the status bar, the empty tab bar, ...) must not take it away from the pane.
+document.addEventListener("mousedown", (e) => {
+  if ((e.target as Element).closest("input, textarea, .cm-editor, .term-pane, #palette")) return
+  e.preventDefault()
+})
+let lastPaneIsTerminal = false
+document.addEventListener("focusin", (e) => {
+  const t = e.target as Element
+  if (t.closest(".term-pane")) lastPaneIsTerminal = true
+  else if (t.closest(".cm-editor")) lastPaneIsTerminal = false
+})
+// If the focus still ends up nowhere (while this window is active and no picker is open), give it back.
+document.addEventListener("focusout", (e) => {
+  if (e.relatedTarget !== null) return
+  requestAnimationFrame(() => {
+    if (!document.hasFocus() || !paletteEl.hidden || document.activeElement !== document.body) return
+    if (lastPaneIsTerminal && terminalVisible()) focusTerminal()
+    else focused.view.focus()
+  })
+})
+
+// Tooltips (hover info, completions) scroll exactly like the editor does: no smooth or kinetic scrolling.
+document.addEventListener(
+  "wheel",
+  (e) => {
+    if (e.ctrlKey) return
+    const tip = (e.target as Element).closest(".cm-tooltip")
+    if (tip === null) return
+    for (let el = e.target as HTMLElement | null; el !== null && tip.contains(el); el = el.parentElement) {
+      if (el.scrollHeight <= el.clientHeight && el.scrollWidth <= el.clientWidth) continue
+      const overflow = getComputedStyle(el)
+      if (!/auto|scroll/.test(overflow.overflowY + overflow.overflowX)) continue
+      e.preventDefault()
+      const unit = e.deltaMode === 1 ? 20 : e.deltaMode === 2 ? el.clientHeight : 1
+      const speed = e.altKey ? 4 : 1
+      el.scrollTop += e.deltaY * unit * speed
+      el.scrollLeft += e.deltaX * unit * speed
+      return
+    }
+  },
+  { passive: false, capture: true },
 )
 
 // Browser back / forward keys (XF86Back / XF86Forward, evdev 158 / 159) and their legacy key codes.
@@ -460,6 +586,27 @@ async function lspLookup(method: "textDocument/definition" | "textDocument/refer
     items.push({ label: `${rel(l.path)}:${l.range.start.line + 1}  ${await textOf(l)}`, path: l.path, run: () => gotoLocation(l) })
   }
   showPicker(items, method === "textDocument/definition" ? "Definitions" : "References")
+}
+
+const SYMBOL_KINDS = [
+  "", "File", "Module", "Namespace", "Package", "Class", "Method", "Property", "Field", "Constructor", "Enum", "Interface",
+  "Function", "Variable", "Constant", "String", "Number", "Boolean", "Array", "Object", "Key", "Null", "EnumMember",
+  "Struct", "Event", "Operator", "TypeParameter",
+]
+
+/** Ctrl+Shift+O: pick one of the file's symbols (functions, classes, ...) to jump to. */
+async function gotoSymbol(): Promise<void> {
+  const path = focused.active.path
+  if (path === null) throw new Error("save the file first: language servers need a file path")
+  const symbols = await lsp.documentSymbols(path, lspRoot(path))
+  if (symbols.length === 0) return showErrorToUser("No symbols found")
+  showPicker(
+    symbols.map((sym) => ({
+      label: `${sym.container === "" ? "" : sym.container + "."}${sym.name}  ${SYMBOL_KINDS[sym.kind]}  :${sym.range.start.line + 1}`,
+      run: () => gotoLocation({ path, range: sym.range }),
+    })),
+    "Go to symbol",
+  )
 }
 
 // ---- Hover, completion, rename ----------------------------------------------------
@@ -553,6 +700,7 @@ async function lspComplete(ctx: CompletionContext) {
 
 async function promptText(placeholder: string, initial: string): Promise<string | null> {
   return new Promise((resolve) => {
+    rememberFocusBeforePicker()
     promptResolve = resolve
     pickerSource = null
     pickerItems = []
@@ -703,6 +851,24 @@ const run = (fn: () => unknown) => () => (void fn(), true)
 
 const panelScope = "editor search-panel"
 
+/**
+ * Shortcuts that are not tied to one file pane. They work in the editors and, through runTerminalAppShortcut, while a
+ * terminal has the focus. Keys are in CodeMirror's syntax ("Mod-k o" is the chord Ctrl+K, then o).
+ */
+const appShortcuts: { keys: string; run: () => unknown }[] = [
+  { keys: "Mod-n", run: newFile },
+  { keys: "Mod-o", run: openFile },
+  { keys: "Mod-k o", run: openFolder },
+  { keys: "Mod-k u", run: closeAll },
+  { keys: "Mod-p", run: quickOpen },
+  { keys: "Mod-Shift-p", run: () => showPicker(commands, "Type a command") },
+  { keys: "Mod-Shift-Alt-f", run: searchEverywhere },
+  { keys: "Mod-,", run: openSettingsFile },
+  { keys: "Mod-Shift-t", run: reopenClosedTab },
+  { keys: "Ctrl-Tab", run: () => cycle(1) },
+  { keys: "Ctrl-Shift-Tab", run: () => cycle(-1) },
+]
+
 const vscodeKeys: KeyBinding[] = [
   { key: "Mod-d", run: deleteLines },
   { key: "Mod-x", run: cutOrDeleteLines },
@@ -727,22 +893,14 @@ const vscodeKeys: KeyBinding[] = [
   { key: "Shift-Alt-ArrowLeft", run: shrinkBracketSection },
   { key: "Mod-f", run: openSearchPanel, scope: panelScope, preventDefault: true },
   { key: "Mod-Shift-f", run: openSearchPanel, scope: panelScope, preventDefault: true },
-  { key: "Mod-Shift-Alt-f", run: run(searchEverywhere), preventDefault: true },
   { key: "Alt-r", run: toggleSearch("regexp"), scope: panelScope },
   { key: "Alt-w", run: toggleSearch("wholeWord"), scope: panelScope },
   { key: "Alt-c", run: toggleSearch("caseSensitive"), scope: panelScope },
   { key: "Mod-s", run: run(() => saveFile()), preventDefault: true },
   { key: "Mod-Shift-s", run: run(() => saveFile(true)), preventDefault: true },
-  { key: "Mod-o", run: run(openFile), preventDefault: true },
-  { key: "Mod-k o", run: run(openFolder), preventDefault: true },
-  { key: "Mod-k u", run: run(closeAll), preventDefault: true },
   { key: "Mod-w", run: run(() => closeBuffer(focused, focused.active)), preventDefault: true },
-  { key: "Mod-p", run: run(quickOpen), preventDefault: true },
-  { key: "Ctrl-Tab", run: () => (cycle(1), true), preventDefault: true },
-  { key: "Ctrl-Shift-Tab", run: () => (cycle(-1), true), preventDefault: true },
   { key: "Shift-Alt-g", run: run(formatDocument), preventDefault: true },
   { key: "Mod-Shift-i", run: formatPython },
-  { key: "Mod-Shift-p", run: () => (showPicker(commands, "Type a command"), true), preventDefault: true },
   { key: "Mod-l", run: selectLine },
   { key: "Mod-Shift-Enter", run: insertLineAbove, preventDefault: true },
   // Without a comment syntax toggleComment does nothing and the browser's own Ctrl+/ (select all in GTK) would run.
@@ -757,12 +915,11 @@ const vscodeKeys: KeyBinding[] = [
   { key: "Insert", run: () => (toggleOvertype(), true), preventDefault: true },
   { key: "Mod-u", run: run(() => navGo(-1)), preventDefault: true },
   { key: "Mod-Shift-u", run: run(() => navGo(1)), preventDefault: true },
-  { key: "Mod-n", run: run(newFile), preventDefault: true },
   { key: "Mod-.", run: run(codeActions), preventDefault: true },
-  { key: "Mod-,", run: run(openSettingsFile), preventDefault: true },
   { key: "F2", run: run(renameSymbol), preventDefault: true },
   { key: "F12", run: run(() => lspLookup("textDocument/definition")), preventDefault: true },
   { key: "Shift-F12", run: run(() => lspLookup("textDocument/references")), preventDefault: true },
+  { key: "Mod-Shift-o", run: run(gotoSymbol), preventDefault: true },
 ]
 
 const commands: Item[] = [
@@ -793,6 +950,8 @@ const commands: Item[] = [
   { label: "Rename Symbol (F2)", run: renameSymbol },
   { label: "Go to Definition (F12)", run: () => lspLookup("textDocument/definition") },
   { label: "Find All References (Shift+F12)", run: () => lspLookup("textDocument/references") },
+  { label: "Go to Symbol in File (Ctrl+Shift+O)", run: gotoSymbol },
+  { label: "Reopen Closed Tab (Ctrl+Shift+T)", run: reopenClosedTab },
   { label: "Text Replace: Reload textreplace.json", run: loadTextReplace },
   { label: "Text Replace: Open / Create textreplace.json", run: openTextReplaceFile },
   { label: "Format Document", run: formatDocument },
@@ -841,12 +1000,16 @@ function makeState(doc: string, path: string | null): EditorState {
       Prec.highest(keymap.of([{ key: "Tab", run: acceptCompletion }])),
       autocompletion({ override: [lspComplete] }),
       lspHover,
-      keymap.of([indentWithTab, ...searchKeymap, ...historyKeymap, ...defaultKeymap]),
+      // defaultKeymap's Ctrl+M switches CodeMirror's tab-focus mode on, which stops Tab and ^Tab from working.
+      keymap.of([indentWithTab, ...closeBracketsKeymap, ...searchKeymap, ...historyKeymap, ...defaultKeymap.filter((b) => b.key !== "Ctrl-m")]),
       voidTheme,
       languageSlot.of(languageFor(path)),
       lintGutter(),
       lspDecoField,
       surroundSelection,
+      closeBrackets(),
+      // An exception in an update listener or plugin would only reach the console; show it like every other error.
+      EditorView.exceptionSink.of((e) => showErrorToUser(e instanceof Error ? e.message : String(e))),
       pasteCopiedLines,
       textReplaceExtension,
       owoExtension,
@@ -901,9 +1064,12 @@ function makeState(doc: string, path: string | null): EditorState {
   })
 }
 
+/** A buffer for `text`. Without `key` it is a new buffer whose text is what is on disk (or empty); with `key` it is another view of that buffer. */
 function makeBuffer(path: string | null, text: string, key?: string): Buffer {
   const k = key ?? path ?? `untitled:${++untitledCount}`
-  return { key: k, path, state: makeState(text, path), dirty: false, scrollTop: 0 }
+  const state = makeState(text, path)
+  if (key === undefined) diskDocs.set(k, state.doc)
+  return { key: k, path, state, dirty: false, scrollTop: 0 }
 }
 
 function onUpdate(u: ViewUpdate): void {
@@ -929,7 +1095,7 @@ function onUpdate(u: ViewUpdate): void {
         }
       }
     }
-    if (!buf.dirty) setDirty(buf.key, true)
+    updateDirty(buf.key, u.state.doc)
   }
   if (u.docChanged && !u.transactions.some((t) => t.annotation(synced))) {
     // Keep history positions pointing at the same text after edits.
@@ -945,33 +1111,52 @@ function onUpdate(u: ViewUpdate): void {
   if (g === focused) refreshStatus(u.state)
 }
 
-function setDirty(key: string, dirty: boolean): void {
-  for (const b of allBuffers()) if (b.key === key) b.dirty = dirty
+/** Marks every buffer of `key` as unsaved or not by comparing `doc` (the text they all show) with the file on disk. */
+function updateDirty(key: string, doc: Text): void {
+  const onDisk = diskDocs.get(key)
+  if (onDisk === undefined) throw new Error(`no disk text is recorded for ${key}`)
+  const dirty = !doc.eq(onDisk)
+  const bufs = allBuffers().filter((b) => b.key === key)
+  if (bufs.every((b) => b.dirty === dirty)) return
+  for (const b of bufs) b.dirty = dirty
   groups.forEach(renderTabs)
 }
 
 function refreshStatus(state: EditorState): void {
   const err = state.field(pybraceField, false)?.error ?? null
-  if (err) showErrorToUser(err)
-  else if (errorEl.textContent?.startsWith("pybrace:")) showErrorToUser("")
+  if (err) {
+    if (shownError !== err) showErrorToUser(err) // not again for the same error: that would restamp its time
+  } else if (shownError.startsWith("pybrace:")) showErrorToUser("")
   const sel = state.selection
   const line = state.doc.lineAt(sel.main.head)
   const counts = { error: 0, warning: 0, info: 0 }
   forEachDiagnostic(state, (d) => {
     if (d.severity === "error" || d.severity === "warning" || d.severity === "info") counts[d.severity]++
   })
-  const count = (cls: keyof typeof counts, icon: string) => {
+  const count = (cls: keyof typeof counts) => {
     const el = document.createElement("span")
     el.className = `diag-count diag-${cls}${counts[cls] === 0 ? " zero" : ""}`
     el.title = `${counts[cls]} ${cls}${counts[cls] === 1 ? "" : "s"} in this file`
-    el.textContent = `${icon} ${counts[cls]}`
+    // Drawn, not typed: the font glyphs for these come from different fallback fonts and sit at different heights.
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg")
+    svg.setAttribute("viewBox", "0 0 16 16")
+    svg.setAttribute("class", "diag-icon")
+    const shape = {
+      error: '<circle cx="8" cy="8" r="7" fill="currentColor"/><path d="M5.2 5.2l5.6 5.6M10.8 5.2l-5.6 5.6" stroke="#000" stroke-width="1.8" stroke-linecap="round"/>',
+      warning: '<path d="M8 1.2L15.2 14H0.8z" fill="currentColor" stroke="currentColor" stroke-width="1" stroke-linejoin="round"/><path d="M8 6v4" stroke="#000" stroke-width="1.8" stroke-linecap="round"/><circle cx="8" cy="12" r="1" fill="#000"/>',
+      info: '<circle cx="8" cy="8" r="7" fill="currentColor"/><path d="M8 7.2v4.2" stroke="#000" stroke-width="1.8" stroke-linecap="round"/><circle cx="8" cy="4.6" r="1.1" fill="#000"/>',
+    }[cls]
+    svg.innerHTML = shape
+    const num = document.createElement("span")
+    num.textContent = String(counts[cls])
+    el.append(svg, num)
     return el
   }
   const pos = document.createElement("span")
   pos.textContent = `Ln ${line.number}, Col ${sel.main.head - line.from + 1}${
     sel.ranges.length > 1 ? `  ${sel.ranges.length} cursors` : ""
   }`
-  infoEl.replaceChildren(count("error", "✖"), count("warning", "⚠"), count("info", "ℹ"), pos)
+  infoEl.replaceChildren(count("error"), count("warning"), count("info"), pos)
 }
 
 /** Folder icon (if the folder has a .foldericon.png) followed by the file type icon. */
@@ -1078,6 +1263,16 @@ function createGroup(index: number, buf: Buffer): Group {
   const g: Group = { buffers: [buf], active: buf, view, el, tabsEl }
   groups.splice(index, 0, g)
   renderTabs(g)
+  // Autosave when the focus leaves this editor for anything outside it (another split, a terminal, the picker, another window).
+  view.dom.addEventListener("focusout", (e) => {
+    if (e.relatedTarget instanceof Node && view.dom.contains(e.relatedTarget)) return
+    void autosaveBuffer(g, g.active)
+  })
+  tabsEl.addEventListener("mousedown", (e) => {
+    if (e.target !== tabsEl) return
+    setFocused(g)
+    g.view.focus()
+  })
   // Focus follows the mouse (but never steals focus from the picker).
   el.addEventListener("mouseenter", () => {
     if (!paletteEl.hidden || (focused === g && g.view.hasFocus)) return
@@ -1161,7 +1356,7 @@ async function openPath(path: string): Promise<void> {
   const existing = g.buffers.find((b) => b.path === path)
   if (existing) return activate(g, existing)
   const other = allBuffers().find((b) => b.path === path)
-  const text = other ? other.state.doc.toString() : await invoke<string>("read_text", { path })
+  const text = other ? liveDoc(other).toString() : await invoke<string>("read_text", { path })
   // Reuse an untouched empty untitled buffer instead of leaving it behind.
   const pristine = g.buffers.find(
     (b) => b.path === null && !b.dirty && (b === g.active ? g.view.state : b.state).doc.length === 0,
@@ -1170,7 +1365,7 @@ async function openPath(path: string): Promise<void> {
     g.buffers.splice(g.buffers.indexOf(pristine), 1)
   }
   if (!other) await noteMtime(path)
-  const buf = makeBuffer(path, text)
+  const buf = makeBuffer(path, text, other?.key)
   buf.dirty = other?.dirty ?? false
   g.buffers.push(buf)
   activate(g, buf)
@@ -1194,7 +1389,7 @@ async function openFile(): Promise<void> {
 }
 
 async function openFolder(): Promise<void> {
-  const dir = await open({ multiple: false, directory: true })
+  const dir = await open({ multiple: false, directory: true, defaultPath: await homeDir() })
   if (dir === null) return
   workspace = dir
   await listWorkspaceFiles(dir)
@@ -1240,18 +1435,20 @@ async function saveFile(forceAs = false, target?: { g: Group; buf: Buffer }): Pr
     else lsp.save(path, lspRoot(path), contents)
   }
   const oldKey = buf.key
+  diskDocs.delete(oldKey)
+  diskDocs.set(path, Text.of(contents.split("\n")))
   for (const e of nav) if (e.key === oldKey) e.key = path
   for (const og of groups) {
     for (const b of og.buffers) {
       if (b.key !== oldKey) continue
       b.key = path
       b.path = path
-      b.dirty = false
       const effects = [languageSlot.reconfigure(languageFor(path)), indentSlot.reconfigure(indentExtension(indentTable, path))]
       if (b === og.active) og.view.dispatch({ effects })
       else b.state = b.state.update({ effects }).state
     }
   }
+  updateDirty(path, liveDoc(buf))
   groups.forEach(renderTabs)
   if (g === focused) setFocused(g) // an autosave of another split must not move the focus
   if (baseName(path) === "textreplace.json") await loadTextReplace()
@@ -1269,8 +1466,10 @@ async function closeBuffer(g: Group, buf: Buffer): Promise<void> {
   // Unsaved work is only at risk when no other split shows the same file.
   const shownElsewhere = allBuffers().some((b) => b !== buf && b.key === buf.key)
   if (buf.dirty && !shownElsewhere && !(await confirmDiscard(1))) return
+  rememberClosed(g, buf)
   const i = g.buffers.indexOf(buf)
   g.buffers.splice(i, 1)
+  if (!shownElsewhere) diskDocs.delete(buf.key)
   if (g.buffers.length === 0) {
     if (groups.length > 1) return removeGroup(g)
     g.buffers.push(makeBuffer(null, ""))
@@ -1280,9 +1479,36 @@ async function closeBuffer(g: Group, buf: Buffer): Promise<void> {
   else renderTabs(g)
 }
 
+/** Files closed most recently last, for Ctrl+Shift+T. */
+const closedTabs: { path: string; anchor: number; head: number }[] = []
+
+/** Notes that `buf` (a tab of `g`) is being closed. `everythingCloses`: the other splits are closing too, so a copy there does not count as "still open". */
+function rememberClosed(g: Group, buf: Buffer, everythingCloses = false): void {
+  if (buf.path === null) return
+  if (everythingCloses ? closedTabs.some((c) => c.path === buf.path) : allBuffers().some((b) => b !== buf && b.path === buf.path)) return
+  const sel = (buf === g.active ? g.view.state : buf.state).selection.main
+  closedTabs.push({ path: buf.path, anchor: sel.anchor, head: sel.head })
+  if (closedTabs.length > 50) closedTabs.shift()
+}
+
+/** Ctrl+Shift+T: opens the most recently closed file again, with its cursor where it was. */
+async function reopenClosedTab(): Promise<void> {
+  for (;;) {
+    const c = closedTabs.pop()
+    if (c === undefined) throw new Error("no closed tab to reopen")
+    if (allBuffers().some((b) => b.path === c.path)) continue // opened again some other way since
+    await openPath(c.path)
+    const len = focused.view.state.doc.length
+    revealSelection(focused.view, Math.min(c.anchor, len), Math.min(c.head, len))
+    return
+  }
+}
+
 async function closeAll(): Promise<void> {
   const dirty = new Set(allBuffers().filter((b) => b.dirty).map((b) => b.key)).size
   if (dirty > 0 && !(await confirmDiscard(dirty))) return
+  for (const g of groups) for (const b of g.buffers) rememberClosed(g, b, true)
+  diskDocs.clear()
   while (groups.length > 1) removeGroup(groups[groups.length - 1])
   const g = groups[0]
   g.buffers = [makeBuffer(null, "")]
@@ -1420,8 +1646,11 @@ async function reloadFromDisk(path: string): Promise<void> {
   const disk = await invoke<string>("read_text", { path })
   const bufs = allBuffers().filter((b) => b.path === path)
   const shown = groups.find((g) => g.active.path === path)
-  const current = (shown ? shown.view.state : bufs[0].state).doc.toString()
-  if (disk === current) return setDirty(bufs[0].key, false)
+  const current = liveDoc(bufs[0]).toString()
+  // The editor holds lines split on \n, \r\n and \r alike, so compare it with the file the same way.
+  const diskDoc = Text.of(disk.split(/\r\n?|\n/))
+  diskDocs.set(bufs[0].key, diskDoc)
+  if (diskDoc.toString() === current) return updateDirty(bufs[0].key, liveDoc(bufs[0]))
   if (bufs[0].dirty) {
     const yes = await ask(`${baseName(path)} changed on disk, but it has unsaved edits here. Reload it and discard them?`, {
       title: "File changed",
@@ -1429,12 +1658,12 @@ async function reloadFromDisk(path: string): Promise<void> {
     })
     if (!yes) return
   }
-  if (shown) replaceChanged(shown.view, current, disk) // other views of the file follow through onUpdate
+  if (shown) replaceChanged(shown.view, current, diskDoc.toString()) // other views of the file follow through onUpdate
   else {
-    for (const b of bufs) b.state = b.state.update({ changes: diffChange(current, disk) }).state
-    if (lsp.handles(path)) lsp.change(path, lspRoot(path), disk)
+    for (const b of bufs) b.state = b.state.update({ changes: diffChange(current, diskDoc.toString()) }).state
+    if (lsp.handles(path)) lsp.change(path, lspRoot(path), diskDoc.toString())
   }
-  setDirty(bufs[0].key, false)
+  updateDirty(bufs[0].key, liveDoc(bufs[0]))
 }
 
 async function checkExternalChanges(): Promise<void> {
@@ -1710,7 +1939,14 @@ function renderPicker(): void {
 }
 exactWheel(paletteList, 20)
 
+/** Whether the picker was opened from a terminal, so closing it must give the focus back there. */
+let pickerReturnsToTerminal = false
+const rememberFocusBeforePicker = () => {
+  if (paletteEl.hidden) pickerReturnsToTerminal = terminalHasFocus()
+}
+
 function showPicker(items: Item[], placeholder: string): void {
+  rememberFocusBeforePicker()
   pickerSource = null
   pickerItems = items
   paletteInput.placeholder = placeholder
@@ -1738,7 +1974,9 @@ function refreshSearchPicker(): void {
 
 function hidePicker(): void {
   paletteEl.hidden = true
-  focused.view.focus()
+  if (pickerReturnsToTerminal && terminalVisible()) focusTerminal()
+  else focused.view.focus()
+  pickerReturnsToTerminal = false
 }
 
 function runPicker(item: Item): void {
