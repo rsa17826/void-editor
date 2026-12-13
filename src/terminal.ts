@@ -43,6 +43,18 @@ void listen<{ id: string }>("pty-exit", (e) => closePane(paneById(e.payload.id))
 export const terminalHasFocus = () => panel.contains(document.activeElement)
 export const terminalVisible = () => !panel.hidden
 
+/** Types `data` into the focused terminal's shell. */
+export function sendToFocusedTerminal(data: string): void {
+  if (focusedPane === null) throw new Error("no terminal is focused")
+  void invoke("pty_write", { id: focusedPane.id, data })
+}
+
+/** Gives the keyboard focus back to the terminal that had it last. */
+export function focusTerminal(): void {
+  if (focusedPane === null) throw new Error("no terminal is open")
+  focusedPane.term.focus()
+}
+
 // While maximized (and shown) the panes fill the window height and the editors are hidden (see body.term-max in style.css).
 let maximized = false
 
@@ -69,7 +81,9 @@ export async function newTerminal(): Promise<void> {
   const id = `t${++counter}`
   const el = document.createElement("div")
   el.className = "term-pane"
-  panel.append(el)
+  // The new terminal opens to the right of the one in use, not at the far end.
+  if (focusedPane !== null) focusedPane.el.after(el)
+  else panel.append(el)
   const term = new Terminal({
     fontFamily: '"JetBrains Mono", "Fira Code", ui-monospace, monospace',
     fontSize: 13,
@@ -83,7 +97,7 @@ export async function newTerminal(): Promise<void> {
   fit.fit()
   const pane: Pane = { id, term, fit, el, observer: new ResizeObserver(() => fit.fit()) }
   pane.observer.observe(el)
-  panes.push(pane)
+  panes.splice(focusedPane === null ? panes.length : panes.indexOf(focusedPane) + 1, 0, pane)
   focusedPane = pane
   el.addEventListener("focusin", () => (focusedPane = pane))
   // Focus follows the mouse here too (but never steals focus from the picker).
@@ -102,8 +116,9 @@ function closePane(pane: Pane): void {
   pane.observer.disconnect()
   pane.term.dispose()
   pane.el.remove()
-  panes.splice(panes.indexOf(pane), 1)
-  if (focusedPane === pane) focusedPane = panes[panes.length - 1] ?? null
+  const at = panes.indexOf(pane)
+  panes.splice(at, 1)
+  if (focusedPane === pane) focusedPane = panes[Math.min(at, panes.length - 1)] ?? null
   if (panes.length === 0) {
     setPanelHidden(true)
     onEmpty()

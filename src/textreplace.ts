@@ -57,14 +57,20 @@ export function replacementsIn(line: string): Replacement[] {
 }
 
 export class TextWidget extends WidgetType {
+  /**
+   * `cls` styles the whole overlay (including the syntax colour); `semanticCls` is the language server's class for the
+   * replaced text. Like the semantic mark around real text it sits inside, so its colour wins where it has one, and
+   * where the server has no colour for the token (a keyword, say) the syntax colour shows through.
+   */
   constructor(
     readonly text: string,
     readonly cls: string,
+    readonly semanticCls: string = "",
   ) {
     super()
   }
   eq(other: TextWidget) {
-    return other.text === this.text && other.cls === this.cls
+    return other.text === this.text && other.cls === this.cls && other.semanticCls === this.semanticCls
   }
   /** The overlay stands in for text, so the editor handles clicks on it like clicks on the text itself. */
   ignoreEvent() {
@@ -73,7 +79,13 @@ export class TextWidget extends WidgetType {
   toDOM() {
     const el = document.createElement("span")
     el.className = this.cls
-    el.textContent = this.text
+    if (this.semanticCls === "") el.textContent = this.text
+    else {
+      const inner = document.createElement("span")
+      inner.className = this.semanticCls
+      inner.textContent = this.text
+      el.append(inner)
+    }
     return el
   }
 }
@@ -102,20 +114,25 @@ export function highlightClassAt(view: EditorView, pos: number): string {
   return cls
 }
 
-/** CSS classes for a widget replacing doc[from, to]: base + syntax colour + selection-match highlight. */
-export function widgetClass(view: EditorView, from: number, to: number, base: string): string {
-  // Keep the replaced text's look: semantic colour if the server gave one, else the syntax colour; dimmed if unused.
-  const { sem, dim } = view.state.field(lspDecoField)
+/** The language server's semantic class for the text at `from` ("" when it has none), for TextWidget's `semanticCls`. */
+export function widgetSemanticClass(view: EditorView, from: number): string {
   let semantic = ""
-  sem.between(from, from, (a, b, d) => {
+  view.state.field(lspDecoField).sem.between(from, from, (a, b, d) => {
     if (a <= from && from < b) semantic = d.spec.class
   })
+  return semantic
+}
+
+/** CSS classes for a widget replacing doc[from, to]: base + syntax colour + selection-match highlight. */
+export function widgetClass(view: EditorView, from: number, to: number, base: string): string {
+  // Keep the replaced text's look: the syntax colour here (the semantic one goes on an inner element, see TextWidget); dimmed if unused.
+  const { dim } = view.state.field(lspDecoField)
   let unused = false
   dim.between(from, Math.max(to, from + 1), () => {
     unused = true
     return false
   })
-  let cls = `${base} ${semantic || highlightClassAt(view, from)}${unused ? " lsp-unused" : ""}`
+  let cls = `${base} ${highlightClassAt(view, from)}${unused ? " lsp-unused" : ""}`
   const sel = view.state.selection.main
   if (!sel.empty && (to <= sel.from || from >= sel.to)) {
     const selected = view.state.sliceDoc(sel.from, sel.to)
@@ -143,7 +160,7 @@ function build(view: EditorView): DecorationSet {
     const line = view.state.doc.line(n)
     for (const r of replacementsIn(line.text)) {
       ranges.push(
-        Decoration.replace({ widget: new TextWidget(r.text, widgetClass(view, line.from + r.from, line.from + r.to, "textreplace-text")) }).range(line.from + r.from, line.from + r.to),
+        Decoration.replace({ widget: new TextWidget(r.text, widgetClass(view, line.from + r.from, line.from + r.to, "textreplace-text"), widgetSemanticClass(view, line.from + r.from)) }).range(line.from + r.from, line.from + r.to),
       )
     }
   }

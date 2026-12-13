@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core"
 import { listen } from "@tauri-apps/api/event"
 import type { LspDef } from "./settings.ts"
+import { selectorsMatch, shebangInterpreter } from "./filekind.ts"
 
 export interface LspPosition {
   line: number
@@ -20,6 +21,15 @@ export interface LspDiagnostic {
 }
 export interface LspLocation {
   path: string
+  range: LspRange
+}
+
+/** One entry of a file's outline (textDocument/documentSymbol), flattened; `container` is the enclosing symbol's name. */
+export interface LspSymbol {
+  name: string
+  kind: number
+  container: string
+  /** Where the name is: what to jump to. */
   range: LspRange
 }
 
@@ -76,6 +86,7 @@ class Server {
         workspace: { workspaceEdit: { documentChanges: false }, applyEdit: true },
         textDocument: {
           synchronization: { didSave: true },
+          documentSymbol: { hierarchicalDocumentSymbolSupport: true },
           publishDiagnostics: { versionSupport: true, tagSupport: { valueSet: [1, 2] } },
           semanticTokens: {
             requests: { full: true },
@@ -160,6 +171,8 @@ export class LspManager {
   private servers = new Map<string, Server>()
   private versions = new Map<string, number>() // uri -> version, the same for every server of that file
   private defs: Record<string, LspDef> = {}
+  /** path -> the interpreter named by the file's "#!" line (only files that have one). */
+  private interpreters = new Map<string, string>()
   onDiagnostics: (path: string) => void = () => {}
   /** A server could not be started or initialised (a missing program, say); the other servers keep working. */
   onStartFailed: (id: string, error: unknown) => void = (id, e) => {
@@ -175,13 +188,54 @@ export class LspManager {
   }
 
   configure(defs: Record<string, LspDef>): void {
+    for (const [name, def] of Object.entries(defs)) {
+      if ((def.extensions ?? []).length === 0 && (def["#!"] ?? []).length === 0) {
+        throw new Error(`lsp "${name}": give "extensions" and/or "#!" so it is known which files it handles`)
+      }
+    }
     this.defs = defs
   }
 
-  /** Every configured server that handles the file, in settings order ("*" in `extensions` matches every file). */
+  /**
+   * Every configured server that handles the file, in settings order: by its extension ("*" in `extensions` matches every
+   * file) or by the interpreter on its "#!" line (see setFirstLine).
+   */
   private defsFor(path: string): [string, LspDef][] {
-    const ext = path.split(".").pop()!
-    return Object.entries(this.defs).filter(([, def]) => def.extensions.includes(ext) || def.extensions.includes("*"))
+    const interpreter = this.interpreters.get(path) ?? null
+    return Object.entries(this.defs).filter(([, def]) => selectorsMatch(def, path, interpreter))
+  }
+
+  /**
+   * Tells the manager the first line of `path`'s text; call it whenever that line may have changed, and before asking
+   * whether the file is handled. When the "#!" line starts or stops selecting servers for a file that is already open,
+   * the servers that now handle it are sent the file and the ones that no longer do are told it was closed.
+   * Returns true when the set of servers for the file changed.
+   */
+  setFirstLine(path: string, root: string, firstLine: string, text: () => string): boolean {
+    const interpreter = shebangInterpreter(firstLine)
+    if ((this.interpreters.get(path) ?? null) === interpreter) return false
+    const before = this.defsFor(path).map(([name]) => name)
+    if (interpreter === null) this.interpreters.delete(path)
+    else this.interpreters.set(path, interpreter)
+    const after = this.defsFor(path).map(([name]) => name)
+    const changed = before.join("\n") !== after.join("\n")
+    if (!changed || !this.isOpen(path)) return changed
+    const uri = pathToUri(path)
+    for (const name of before.filter((n) => !after.includes(n))) {
+      const s = this.servers.get(`${name}:${root}`)
+      if (s) this.afterReady(s, () => s.notify("textDocument/didClose", { textDocument: { uri } }))
+    }
+    const added = after.filter((n) => !before.includes(n))
+    if (added.length > 0) {
+      const body = text()
+      const version = this.versions.get(uri)!
+      for (const s of this.serversFor(path, root).filter((x) => added.includes(LspManager.nameOf(x.id)))) {
+        this.afterReady(s, () =>
+          s.notify("textDocument/didOpen", { textDocument: { uri, languageId: s.def.languageId, version, text: body } }),
+        )
+      }
+    }
+    return true
   }
 
   private serversFor(path: string, root: string): Server[] {
@@ -366,6 +420,31 @@ export class LspManager {
         result: await s.request(method, typeof params === "function" ? (params as (id: string) => unknown)(s.id) : params),
       })),
     )
+  }
+
+  /** Every symbol of the file (nested ones included), in file order, from all of its servers. */
+  async documentSymbols(path: string, root: string): Promise<LspSymbol[]> {
+    const answers = await this.callAll("textDocument/documentSymbol", path, root, { textDocument: { uri: pathToUri(path) } })
+    const seen = new Set<string>()
+    const out: LspSymbol[] = []
+    const add = (s: LspSymbol) => {
+      const key = `${s.kind}:${s.name}:${s.range.start.line}:${s.range.start.character}`
+      if (seen.has(key)) return
+      seen.add(key)
+      out.push(s)
+    }
+    // DocumentSymbol has children and selectionRange; SymbolInformation has location and containerName.
+    const walk = (list: any[], container: string) => {
+      for (const s of list) {
+        if (s.location) add({ name: s.name, kind: s.kind, container: s.containerName ?? "", range: s.location.range })
+        else {
+          add({ name: s.name, kind: s.kind, container, range: s.selectionRange })
+          walk(s.children ?? [], s.name)
+        }
+      }
+    }
+    for (const { result } of answers) if (result !== null) walk(result, "")
+    return out.sort((a, b) => a.range.start.line - b.range.start.line || a.range.start.character - b.range.start.character)
   }
 
   async locations(

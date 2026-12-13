@@ -12,8 +12,10 @@ export interface LspDef {
   command: string
   /** Arguments for the command; none when left out. */
   args?: string[]
-  /** File extensions (without the dot) this server handles. */
-  extensions: string[]
+  /** File extensions (without the dot) this server handles; "*" is every file. */
+  extensions?: string[]
+  /** Interpreters this server handles by the file's first line: "sh" matches "#!/bin/sh" and "#!/usr/bin/env sh". At least one of `extensions` and "#!" is required. */
+  "#!"?: string[]
   languageId: string
   /** Sent to the server as `initializationOptions` (server specific; e.g. gopls "ui.semanticTokens"). */
   initOptions?: Record<string, unknown>
@@ -23,7 +25,11 @@ export interface Settings {
   /** Language servers by name; redefine a name to override it. */
   lsp: Record<string, LspDef>
   "files.exclude": Record<string, boolean>
-  /** File extension (or "*") -> formatter steps, run in this order. Steps: "autoregex", "pybrace", or a key of formatterDefs. */
+  /**
+   * File extension, "#!<interpreter>" (such as "#!sh", for files whose first line is "#!/bin/sh" or "#!/usr/bin/env sh") or "*"
+   * -> formatter steps, run in this order. The extension is tried first, then the "#!" line, then "*".
+   * Steps: "autoregex", "pybrace", or a key of formatterDefs.
+   */
   formatters: Record<string, string[]>
   formatterDefs: Record<string, FormatterDef>
   /** Apply the auto-regex rules whenever a file is saved. */
@@ -33,7 +39,7 @@ export interface Settings {
   "background.sticker": string | null
   /** 0..1: how much of the background image is darkened so text stays readable. */
   "background.dim": number
-  /** File extension (or "*") -> indent. 2 is two spaces; -2 is a tab character drawn two wide. */
+  /** File extension, "#!<interpreter>" (as in "#!sh", for files starting with "#!/bin/sh" or "#!/usr/bin/env sh") or "*" -> indent. 2 is two spaces; -2 is a tab character drawn two wide. Tried in that order. */
   indent: IndentTable
   /** Show text owoified (display only). */
   "owoify.enabled": boolean

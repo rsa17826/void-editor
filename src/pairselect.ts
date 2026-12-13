@@ -56,7 +56,9 @@ function enclosingBrackets(state: EditorState, at: number): Pair | null {
 /**
  * Double click on a bracket or quote selects what it encloses: without the two tokens when the click is on
  * the inner half of the token, with them when on the outer half. Double click on whitespace selects the
- * inside of the innermost pair around it. Returns false when the click is not one of those cases.
+ * inside of the innermost pair around it. A click past the end of a line that ends in a bracket or quote acts like a
+ * click on the right side of that last token. Returns false when the click is not one of those cases.
+ * Called for every click from the second one on (repeated double clicks come in as clicks 3, 4, ...).
  */
 export function pairSelectOnDoubleClick(e: MouseEvent, view: EditorView): boolean {
   const state = view.state
@@ -65,7 +67,16 @@ export function pairSelectOnDoubleClick(e: MouseEvent, view: EditorView): boolea
   const line = state.doc.lineAt(boundary)
   const x0 = view.coordsAtPos(boundary)?.left
   // Which character is under the pointer: the one right of the nearest boundary, or the one left of it.
-  const index = x0 !== undefined && e.clientX < x0 ? boundary - 1 : boundary
+  let index = x0 !== undefined && e.clientX < x0 ? boundary - 1 : boundary
+  // Past the end of the line: the line's last token (if it is a bracket or quote) is what was clicked, on its right side.
+  let rightOfToken = false
+  if (index >= line.to) {
+    const last = line.text.trimEnd()
+    if (last.length > 0 && (OPEN + CLOSE + QUOTES).includes(last[last.length - 1])) {
+      index = line.from + last.length - 1
+      rightOfToken = true
+    }
+  }
   const beyondLine = index >= line.to || index < line.from
   const ch = beyondLine ? "" : state.sliceDoc(index, index + 1)
 
@@ -77,7 +88,8 @@ export function pairSelectOnDoubleClick(e: MouseEvent, view: EditorView): boolea
     return true
   }
 
-  const isBracket = OPEN.includes(ch) || CLOSE.includes(ch)
+  // (An empty string is "included" in every string, so beyond the line it must be excluded explicitly.)
+  const isBracket = ch !== "" && (OPEN.includes(ch) || CLOSE.includes(ch))
   const isQuote = ch !== "" && QUOTES.includes(ch)
   if (isBracket || isQuote) {
     const pair = isBracket
@@ -89,7 +101,8 @@ export function pairSelectOnDoubleClick(e: MouseEvent, view: EditorView): boolea
     const isOpener = index === pair.open
     // Without coordinates (token hidden behind a widget) fall back to the outer side.
     let inner = false
-    if (a && b) {
+    if (rightOfToken) inner = isOpener
+    else if (a && b) {
       const rightHalf = e.clientX >= (a.left + b.left) / 2
       inner = isOpener ? rightHalf : !rightHalf
     }

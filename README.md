@@ -10,7 +10,7 @@ Tests: `npm test` (pybrace logic), `npm run build` (typecheck + bundle).
 
 ## Keys
 ^e next occurrence / add cursor, ^+l all occurrences, ^!up/down add cursor above/below,
-^click or ^drag new cursor, ^d delete line, ^z / ^+z undo / redo, ^u cursor undo, ^a select all,
+^click or ^drag new cursor, ^d delete line, ^z / ^+z undo / redo, ^u / ^+u cursor undo / redo (one step per move, including ^e and ^+l, restoring every cursor), ^a select all,
 ^f find (!r regex, !w word, !c case), ^+f find+replace, ^+\ matching bracket,
 +!right / +!left grow/shrink selection by bracket section, ^up/^down (and !up/!down) indent-jump,
 ^+i format (pybrace blank lines), ^+p command palette, ^o open, ^s save, ^+s save as.
@@ -22,13 +22,13 @@ src/main.ts          editor setup, keymap, file ops, palette
 src-tauri/           Rust shell (read_text / write_text commands, dialog plugin)
 
 ## More keys
-^k o open folder, ^p go to file in workspace, ^tab / ^+tab next / previous file, ^k u close all, ^w close file,
+^k o open folder (the picker starts in ~), ^p go to file in workspace, ^+o go to symbol in the file (needs a language server), ^+t reopen the last closed file, ^tab / ^+tab next / previous file, ^k u close all, ^w close file,
 ^\ split right (same file, kept in sync), ^!left / ^!right move the active tab to the split on that side
 (creates a split if there is none, removes a split that becomes empty), !left / !right go back / forward through the
 cursor history (same as the browser back / forward keys and the mouse side buttons), +!i show the active file in the file manager, palette "Add Cursors to Line Ends" (was +!i) puts a cursor at the end of each
 selected line, ^+!f search the workspace and all open files, ^+j maximize / restore the terminal panes.
 ^c / ^x without a selection copy / cut the whole line; pasting that puts it above the cursor's line.
-F8 / !f8 select the next / previous error, warning or info of the file (wraps around); the status bar shows how many of each the active file has, next to Ln/Col. ^/ toggles comments in JSON/JSONC (`//`) and in `#` comment files (shell, nix, toml, Makefile, ...); for a file type with no known comment syntax it says so instead of selecting everything. ^' cycles the string under the cursor through ' " ` (re-escaping what is inside). The palette has "Format Selection as Case" for lowercase, UPPERCASE, Title, Sentence, swap, camelCase, PascalCase, snake_case, CONSTANT_CASE, kebab-case, Train-Case, dot.case and path/case (on the selection, or the word under each cursor). ^+enter inserts a line above, ^g goes to a line, Insert toggles overtype (block cursor). Tab / +tab / ^] / ^[ indent by the `indent` setting.
+F8 / !f8 select the next / previous error, warning or info of the file (wraps around); the status bar shows how many of each the active file has, next to Ln/Col. ^/ toggles comments in JSON/JSONC (`//`) and in `#` comment files (shell, nix, toml, Makefile, ...); for a file type with no known comment syntax it says so instead of selecting everything. ^' cycles the string under the cursor through ' " ` (re-escaping what is inside). The palette has "Format Selection as Case" for lowercase, UPPERCASE, Title, Sentence, swap, camelCase, PascalCase, snake_case, CONSTANT_CASE, kebab-case, Train-Case, dot.case and path/case (on the selection, or the word under each cursor). ^+enter inserts a line above, ^g goes to a line, Insert toggles overtype (block cursor). Tab / +tab / ^] / ^[ indent by the `indent` setting. In the search panel ^!enter replaces all. Syntax highlighting also follows the `#!` line for files with no known extension.
 
 `e file1 file2` run from a terminal inside the editor opens the files in that same window (a folder, or a run from outside the editor, still opens a new window). This assumes `e` starts this binary with its environment inherited.
 
@@ -52,7 +52,7 @@ Ctrl+Shift+M or the palette command "Math on Selections" (ported from the VS Cod
 
 ## Indent
 
-`"indent": { "*": 4, "js": 2, "ts": 2, "json": 2, "html": 2, "go": -2 }` in settings.jsonc: spaces per indent by file extension, `"*"` for the rest (required, 4 by default). A negative number indents with a tab character that is drawn that many columns wide (`-2` = `\t` shown as 2). It sets what Tab, +tab, ^], ^[ and the indent after Enter use, and the width existing tabs are drawn at.
+`"indent": { "*": 4, "js": 2, "ts": 2, "json": 2, "html": 2, "go": -2 }` in settings.jsonc: spaces per indent by file extension (or `"#!sh"` for files whose first line is `#!/bin/sh` / `#!/usr/bin/env sh`; the extension wins), `"*"` for the rest (required, 4 by default). A negative number indents with a tab character that is drawn that many columns wide (`-2` = `\t` shown as 2). It sets what Tab, +tab, ^], ^[ and the indent after Enter use, and the width existing tabs are drawn at.
 
 ## auto-regex and formatters
 Rules go in comments of the file you edit (`# @name`, `# @regex`, `# @replace`, `# @flags`, `# @full`, `# @untilfail`, `# @file`,
@@ -67,7 +67,7 @@ settings.jsonc (global or `<workspace>/.void/settings.jsonc`):
       "formatterDefs": { "ruff": { "program": "ruff", "args": ["format", "--stdin-filename", "{file}", "-"] } },
       "autoregex.onSave": true
     }
-Alt+Shift+G runs the steps for the file's extension in the listed order. Steps are "autoregex", "pybrace", or a key of formatterDefs.
+Alt+Shift+G runs the steps for the file in the listed order. They are looked up by the file's extension first, then by its `#!` line (`"#!sh": ["shfmt", "autoregex"]` is used for a file starting with `#!/bin/sh`, `#!/usr/bin/sh` or `#!/usr/bin/env sh`, whatever it is called), then `"*"`. Steps are "autoregex", "pybrace", or a key of formatterDefs.
 
 ## Launch arguments
 
@@ -92,7 +92,7 @@ Hovering a split focuses it (unless the palette is open).
 
 Add another entry (e.g. `rust-analyzer`) to get the same features for other languages; highlighting for them still needs a CodeMirror language package. The server root is the open folder, or the file's folder if none is open.
 
-A file can have more than one server: every `lsp` entry whose `extensions` contains the file's extension runs for it, and `"*"` in `extensions` matches every file (for something like a spell checker). Settings order decides which one is "first". Diagnostics, hover text, completions and code actions from all of them are combined (code actions run on the server that offered them); definitions and references are merged without duplicates; semantic colours come from every server that has them; rename and anything else goes to the first. A server that is missing or fails to start is reported once and the others keep working.
+A file can have more than one server: every `lsp` entry whose `extensions` contains the file's extension runs for it, and so does every entry whose `"#!"` list (interpreter names such as `["sh", "bash"]`; `#!/bin/sh` and `#!/usr/bin/env sh` both give `sh`) contains the interpreter on the file's first line (an entry needs `extensions` and/or `"#!"`). Typing or removing the `#!` line starts or stops the servers for that file. A server is also used for a file when `"*"` is in its `extensions`; that matches every file, (for something like a spell checker). Settings order decides which one is "first". Diagnostics, hover text, completions and code actions from all of them are combined (code actions run on the server that offered them); definitions and references are merged without duplicates; semantic colours come from every server that has them; rename and anything else goes to the first. A server that is missing or fails to start is reported once and the others keep working.
 
 ```jsonc
 { "lsp": { "typos": { "command": "typos-lsp", "args": [], "extensions": ["*"], "languageId": "plaintext" } } }
@@ -104,7 +104,7 @@ Also: hover shows token info, F2 renames the token under the cursor (edits open 
 
 ## Terminal
 
-Ctrl+` shows/hides a terminal panel at the bottom (the shells keep running while hidden). Ctrl+\ while a terminal is focused splits it; the command palette has "Terminal: New" and "Terminal: Kill" (kills the focused terminal; the panel closes with the last one). Terminals start in the open folder using `$SHELL`. Ctrl+P and Ctrl+Shift+P work from inside a terminal.
+Ctrl+` shows/hides a terminal panel at the bottom (the shells keep running while hidden). Ctrl+\ while a terminal is focused splits it; the command palette has "Terminal: New" and "Terminal: Kill" (kills the focused terminal; the panel closes with the last one). Terminals start in the open folder using `$SHELL`. Ctrl+\ splits to the right of the focused terminal. The shortcuts that are not about one file (^n, ^o, ^k o, ^k u, ^p, ^+p, ^+o, ^+t, ^+!f, ^, and ^tab / ^+tab) work from inside a terminal; ^k followed by any other key reaches the shell as ^k, then that key. Closing the picker (Esc) gives the focus back to the terminal it was opened from.
 
 ## Semantic colours
 
@@ -125,8 +125,13 @@ In settings: `"background.image": "/path/bg.png"`, `"background.sticker": "/path
 
 ## More keys
 
-Ctrl+. opens the language server's code actions for the selection/cursor (quick fixes, refactors); Ctrl+, opens (and creates, if missing, copying an old `settings.json` into it) the user `settings.jsonc`, and saving it re-applies background, owoify and language-server settings. Files changed by other programs are reloaded within a second; if you have unsaved edits in that file you are asked first.
+Ctrl+. opens the language server's code actions for the selection/cursor (quick fixes, refactors); Ctrl+, opens (and creates, if missing, copying an old `settings.json` into it) the user `settings.jsonc`, and saving it re-applies background, owoify and language-server settings. A file counts as unsaved only while its text differs from what is on disk (typing and then undoing leaves it saved), and it is saved when the focus leaves its editor for a terminal, another split or another window. Errors in the status bar start with the time they happened. Files changed by other programs are reloaded within a second; if you have unsaved edits in that file you are asked first.
 
 Settings files may contain `//` and `/* */` comments and trailing commas. A broken settings file never blocks saving or opening files; the error is shown in the status bar. Code-action commands that the server expects the editor to run itself are handled in `CLIENT_COMMANDS` (`src/main.ts`; currently `json.sort`).
 
 Syntax highlighting (CodeMirror language packages): Python, Go, JSON, JS/TS/JSX/TSX, CSS, HTML, Markdown, YAML, Rust. Language-server diagnostics are stored in the editor state and mapped through every edit, so they follow the text while the server catches up; a publish for an older version of the text is ignored.
+
+
+### Colours in text
+
+`#rgb`, `#rgba`, `#rrggbb` and `#rrggbbaa` are drawn with that colour as their background (any file type). ANSI escape sequences (a real ESC character, or written as `\e`, `\x1b`, `\033`, `\u001b`, `ESC` or `␛`, followed by `[...m`) colour the text after them like a terminal would: 16 / 256 / true colours, bold, dim, italic, underline and strikethrough, carried over following lines until reset. The sequences themselves are dimmed.

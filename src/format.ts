@@ -1,10 +1,11 @@
 import { invoke } from "@tauri-apps/api/core"
 import { padBlankLines } from "./pybrace-core.ts"
 import type { Settings } from "./settings.ts"
+import { formatterKey } from "./filekind.ts"
 
 /**
- * Run every formatter configured for this file, in the order given in the settings
- * (`formatters`, keyed by extension, falling back to "*").
+ * Run every formatter configured for this file, in the order given in the settings (`formatters`, keyed by
+ * extension, else by its "#!" line as "#!sh", else "*").
  */
 export async function runFormatters(
   text: string,
@@ -12,9 +13,9 @@ export async function runFormatters(
   settings: Settings,
   autoregex: (text: string) => Promise<string>,
 ): Promise<string> {
-  const ext = path.includes(".") ? path.split(".").pop()! : ""
-  const steps = settings.formatters[ext] ?? settings.formatters["*"]
-  if (!steps) throw new Error(`No formatters configured for .${ext} files (settings "formatters")`)
+  const key = formatterKey(settings.formatters, path, text.split("\n", 1)[0])
+  if (key === null) throw new Error(`No formatters configured for ${path} (settings "formatters": its extension, its "#!" line, or "*")`)
+  const steps = settings.formatters[key]
   for (const step of steps) {
     if (step === "autoregex") {
       text = await autoregex(text)
@@ -23,7 +24,7 @@ export async function runFormatters(
     } else {
       const def = settings.formatterDefs[step]
       if (!def) {
-        throw new Error(`Unknown formatter "${step}" for .${ext}: add it to "formatterDefs" in settings.jsonc`)
+        throw new Error(`Unknown formatter "${step}" (in formatters "${key}"): add it to "formatterDefs" in settings.jsonc`)
       }
       const out = await invoke<string>("run_formatter", {
         program: def.program,
