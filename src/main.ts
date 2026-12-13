@@ -929,7 +929,7 @@ const panelScope = "editor search-panel"
 const appShortcuts: { keys: string; run: () => unknown }[] = [
   { keys: "Mod-n", run: newFile },
   { keys: "Mod-o", run: openFile },
-  { keys: "Mod-k o", run: openFolder },
+  { keys: "Mod-k Mod-o", run: openFolder },
   { keys: "Mod-k u", run: closeAll },
   { keys: "Mod-p", run: quickOpen },
   { keys: "Mod-Shift-p", run: () => showPicker(commands, "Type a command") },
@@ -1279,7 +1279,7 @@ function renderTabs(g: Group): void {
       const icons = fileIcons(b.path)
       const close = document.createElement("span")
       close.className = "tab-close"
-      close.textContent = "×"
+      close.textContent = "x"
       close.onmousedown = (e) => {
         e.preventDefault()
         e.stopPropagation()
