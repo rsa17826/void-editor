@@ -104,40 +104,61 @@ export function visibleLines(view: EditorView): number[] {
   return out
 }
 
-/** Syntax-highlight class at `pos`, so a widget standing in for text keeps that text's colour. */
-export function highlightClassAt(view: EditorView, pos: number): string {
-  let cls = ""
-  const end = Math.min(pos + 1, view.state.doc.length)
-  highlightTree(syntaxTree(view.state), voidHighlight, (from, to, c) => {
-    if (from <= pos && pos < to) cls = c
-  }, pos, end)
-  return cls
+/**
+ * What building the decorations of one update needs to know about the text, worked out once: the syntax highlight classes
+ * of the visible text (one pass over the tree, not one tree walk per widget), the unused-code ranges and the selected text.
+ */
+export interface WidgetContext {
+  view: EditorView
+  /** Syntax-highlight class at a visible position ("" when it has none). */
+  highlight: (pos: number) => string
+  /** The selected text when it is on one line (what gets the selection-match highlight), else null. */
+  selected: string | null
+}
+
+export function widgetContext(view: EditorView): WidgetContext {
+  const spans: { from: number; to: number; cls: string }[] = []
+  const tree = syntaxTree(view.state)
+  for (const { from, to } of view.visibleRanges) highlightTree(tree, voidHighlight, (a, b, cls) => spans.push({ from: a, to: b, cls }), from, to)
+  // highlightTree reports its ranges in order and without overlap, so the one holding a position can be found by bisection.
+  const highlight = (pos: number): string => {
+    let lo = 0
+    let hi = spans.length - 1
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1
+      const sp = spans[mid]
+      if (pos < sp.from) hi = mid - 1
+      else if (pos >= sp.to) lo = mid + 1
+      else return sp.cls
+    }
+    return ""
+  }
+  const sel = view.state.selection.main
+  const text = sel.empty ? null : view.state.sliceDoc(sel.from, sel.to)
+  return { view, highlight, selected: text === null || text.includes("\n") ? null : text }
 }
 
 /** The language server's semantic class for the text at `from` ("" when it has none), for TextWidget's `semanticCls`. */
-export function widgetSemanticClass(view: EditorView, from: number): string {
+export function widgetSemanticClass(ctx: WidgetContext, from: number): string {
   let semantic = ""
-  view.state.field(lspDecoField).sem.between(from, from, (a, b, d) => {
+  ctx.view.state.field(lspDecoField).sem.between(from, from, (a, b, d) => {
     if (a <= from && from < b) semantic = d.spec.class
   })
   return semantic
 }
 
 /** CSS classes for a widget replacing doc[from, to]: base + syntax colour + selection-match highlight. */
-export function widgetClass(view: EditorView, from: number, to: number, base: string): string {
+export function widgetClass(ctx: WidgetContext, from: number, to: number, base: string): string {
   // Keep the replaced text's look: the syntax colour here (the semantic one goes on an inner element, see TextWidget); dimmed if unused.
-  const { dim } = view.state.field(lspDecoField)
+  const { dim } = ctx.view.state.field(lspDecoField)
   let unused = false
   dim.between(from, Math.max(to, from + 1), () => {
     unused = true
     return false
   })
-  let cls = `${base} ${highlightClassAt(view, from)}${unused ? " lsp-unused" : ""}`
-  const sel = view.state.selection.main
-  if (!sel.empty && (to <= sel.from || from >= sel.to)) {
-    const selected = view.state.sliceDoc(sel.from, sel.to)
-    if (!selected.includes("\n") && view.state.sliceDoc(from, to) === selected) cls += " cm-selectionMatch"
-  }
+  let cls = `${base} ${ctx.highlight(from)}${unused ? " lsp-unused" : ""}`
+  const sel = ctx.view.state.selection.main
+  if (ctx.selected !== null && (to <= sel.from || from >= sel.to) && ctx.view.state.sliceDoc(from, to) === ctx.selected) cls += " cm-selectionMatch"
   return cls
 }
 
@@ -156,11 +177,12 @@ export function needsRebuild(u: ViewUpdate): boolean {
 
 function build(view: EditorView): DecorationSet {
   const ranges: Range<Decoration>[] = []
+  const ctx = widgetContext(view)
   for (const n of visibleLines(view)) {
     const line = view.state.doc.line(n)
     for (const r of replacementsIn(line.text)) {
       ranges.push(
-        Decoration.replace({ widget: new TextWidget(r.text, widgetClass(view, line.from + r.from, line.from + r.to, "textreplace-text"), widgetSemanticClass(view, line.from + r.from)) }).range(line.from + r.from, line.from + r.to),
+        Decoration.replace({ widget: new TextWidget(r.text, widgetClass(ctx, line.from + r.from, line.from + r.to, "textreplace-text"), widgetSemanticClass(ctx, line.from + r.from)) }).range(line.from + r.from, line.from + r.to),
       )
     }
   }

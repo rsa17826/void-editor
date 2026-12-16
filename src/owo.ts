@@ -1,6 +1,6 @@
 import { type Extension, type Range } from "@codemirror/state"
 import { Decoration, type DecorationSet, EditorView, ViewPlugin, type ViewUpdate } from "@codemirror/view"
-import { needsRebuild, replacementsIn, TextWidget, visibleLines, widgetClass, widgetSemanticClass } from "./textreplace.ts"
+import { needsRebuild, replacementsIn, TextWidget, visibleLines, widgetClass, widgetContext, widgetSemanticClass } from "./textreplace.ts"
 
 // Port of the owoify (vscodeowotest) extension. The word transformation below is copied unchanged.
 
@@ -198,6 +198,7 @@ export function diffOps(original: string, transformed: string): Op[] {
 function build(view: EditorView): DecorationSet {
   if (!enabled) return Decoration.none
   const ranges: Range<Decoration>[] = []
+  const ctx = widgetContext(view)
   for (const n of visibleLines(view)) {
     const line = view.state.doc.line(n)
     if (line.length > MAX_LINE_LENGTH) continue
@@ -214,7 +215,7 @@ function build(view: EditorView): DecorationSet {
       if (reserved.some((r) => r.from < end && r.to > start)) continue
       for (const op of diffOps(original, transformed)) {
         const from = line.from + start + op.i
-        const widget = op.text ? new TextWidget(op.text, widgetClass(view, from, from + op.del, "owo-text"), widgetSemanticClass(view, from)) : undefined
+        const widget = op.text ? new TextWidget(op.text, widgetClass(ctx, from, from + op.del, "owo-text"), widgetSemanticClass(ctx, from)) : undefined
         if (op.del > 0) ranges.push(Decoration.replace({ widget }).range(from, from + op.del))
         else if (widget) ranges.push(Decoration.widget({ widget, side: -1 }).range(from))
       }
@@ -235,5 +236,69 @@ export const owoExtension: Extension = ViewPlugin.fromClass(
   },
   { decorations: (v) => v.decorations },
 )
+
+/** A piece of UI text: shown as `text`; `orig` is set for an owoified word and holds the word it was made from. */
+export interface OwoPiece {
+  text: string
+  orig?: string
+}
+
+/** `text` split into pieces with every word owoified (one word at a time, as in the editor). Plain when owoify is off. */
+export function owoPieces(text: string): OwoPiece[] {
+  if (!enabled) return [{ text }]
+  const out: OwoPiece[] = []
+  let last = 0
+  for (const m of text.matchAll(/\b\w+\b/g)) {
+    const word = m[0]
+    const shown = owowify(word)
+    if (shown === word) continue
+    if (m.index! > last) out.push({ text: text.slice(last, m.index) })
+    out.push({ text: shown, orig: word })
+    last = m.index! + word.length
+  }
+  if (last < text.length) out.push({ text: text.slice(last) })
+  return out
+}
+
+/** The owoified `text` as a string (for matching, not for showing: nothing remembers the original words). */
+export function owoText(text: string): string {
+  return owoPieces(text).map((p) => p.text).join("")
+}
+
+/** DOM nodes that show `text` owoified. Each changed word remembers its original in data-owo, so copying gives the real text. */
+export function owoNodes(text: string): Node[] {
+  return owoPieces(text).map((p) => {
+    if (p.orig === undefined) return document.createTextNode(p.text)
+    const el = document.createElement("span")
+    el.dataset.owo = p.orig
+    el.textContent = p.text
+    return el
+  })
+}
+
+/** Copying a selection that holds owoified UI text puts the original words on the clipboard, not what is shown. */
+export function installOwoCopy(): void {
+  document.addEventListener(
+    "copy",
+    (e) => {
+      const sel = getSelection()
+      if (sel === null || sel.isCollapsed || sel.rangeCount === 0 || e.clipboardData === null) return
+      const frag = sel.getRangeAt(0).cloneContents()
+      const words = frag.querySelectorAll<HTMLElement>("[data-owo]")
+      if (words.length === 0) return // the editor, a terminal or an input: their own copy
+      for (const el of Array.from(words)) el.replaceWith(el.dataset.owo!)
+      // innerText (not textContent) keeps the line breaks between blocks; it needs the nodes to be in the page.
+      const box = document.createElement("div")
+      box.style.cssText = "position:fixed;left:-99999px;top:0;white-space:pre-wrap"
+      box.append(frag)
+      document.body.append(box)
+      const text = box.innerText
+      box.remove()
+      e.clipboardData.setData("text/plain", text)
+      e.preventDefault()
+    },
+    true,
+  )
+}
 
 export { owowify }

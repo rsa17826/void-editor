@@ -1,4 +1,4 @@
-import { applyRules, languageIdFor } from "../src/autoregex.ts"
+import { applyRules, fixText, languageIdFor } from "../src/autoregex.ts"
 import assert from "node:assert/strict"
 
 const base = { filePath: "/p/a.py", workspaceRule: null, globalRule: { path: "/g/replace.regex", text: null }, noReplace: false }
@@ -45,4 +45,29 @@ r = applyRules({ ...base, filePath: "/p/replace.regex", lang: null, text: "@rege
 console.log(JSON.stringify(r.text))
 assert.ok(r.text.startsWith("@regex a\n@replace b\n@endregex\n"))
 assert.ok(r.text.endsWith("b b\n") || r.text.endsWith("a a\n"))
+// 8. @warn with several @replace: each is a fix for the diagnostic, and none is applied by itself
+const fixSrc = "# @regex \\b(var)\\b (\\w+)\n# @warn use let\n# @errgroup 1\n# @replace let $2\n# @replace const $2\n# @endregex\nvar x = 1\n"
+for (const noReplace of [true, false]) {
+  r = applyRules({ ...base, lang: py, text: fixSrc, noReplace })
+  assert.equal(r.text, fixSrc, "a rule with @warn never replaces on its own")
+  assert.deepEqual(r.errors, [])
+  assert.equal(r.diagnostics.length, 1)
+}
+const d = r.diagnostics[0]
+assert.equal(fixSrc.slice(d.from, d.to), "var")
+assert.deepEqual(d.fixes.map((f) => f.replace), ["let $2", "const $2"])
+// the fix replaces the whole match ("var x"), not just the @errgroup part
+assert.deepEqual(d.fixes.map((f) => fixText(fixSrc, f, d.from - f.before, d.to + f.after)), ["let x", "const x"])
+assert.throws(() => fixText("let x = 1\n", d.fixes[0], d.from - d.fixes[0].before, d.to + d.fixes[0].after), /changed/)
+// @replace before the @warn means the same
+r = applyRules({ ...base, lang: py, text: "# @regex TODO\n# @replace DONE\n# @warn todo\n# @endregex\nTODO\n", noReplace: false })
+assert.equal(r.text.split("\n")[4], "TODO")
+assert.deepEqual(r.diagnostics[0].fixes.map((f) => f.replace), ["DONE"])
+// no diagnostic at all: still only the first @replace is used, and the rest is reported
+r = applyRules({ ...base, lang: py, text: "# @regex a\n# @replace b\n# @replace c\n# @endregex\na\n" })
+assert.equal(r.text.split("\n")[4], "b")
+assert.equal(r.errors.length, 1)
+// a plain diagnostic has no fixes
+r = applyRules({ ...base, lang: py, text: src, noReplace: true })
+assert.deepEqual(r.diagnostics[0].fixes, [])
 console.log("autoregex ok")

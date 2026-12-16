@@ -9,6 +9,7 @@ const BASIC = ["#000000", "#cd3131", "#0dbc79", "#e5e510", "#2472c8", "#bc3fbc",
 const BRIGHT = ["#666666", "#f14c4c", "#23d18b", "#f5f543", "#3b8eea", "#d670d6", "#29b8db", "#ffffff"]
 
 const SEQ = /(?:\\e|\\x1[bB]|\\0?33|\\u001[bB]|\x1b|ESC|␛)\[([0-9;]*)m/g
+const SEQ_START = /(?:\\e|\\x1[bB]|\\0?33|\\u001[bB]|\x1b|ESC|␛)\[/
 const HEX = /(?<![\w#&])#(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{4}|[0-9a-fA-F]{3})(?![\w#])/g
 
 export interface AnsiState {
@@ -130,8 +131,10 @@ function build(view: EditorView): DecorationSet {
   const viewportEnd = view.viewport.to
   const state = freshState()
   const ranges: Range<Decoration>[] = []
-  // The ANSI state runs on from line to line, so lines before the viewport are read too (cheaply: most have no sequence).
-  for (let n = 1; n <= doc.lines; n++) {
+  // The ANSI state runs on from line to line, so lines before the viewport are read too. Usually none of them has a
+  // sequence (one native scan finds that out), and then the first line that can matter is the viewport's.
+  const firstLine = SEQ_START.test(doc.sliceString(0, view.viewport.from)) ? 1 : doc.lineAt(view.viewport.from).number
+  for (let n = firstLine; n <= doc.lines; n++) {
     const line = doc.line(n)
     if (line.from > viewportEnd) break
     if (line.to < view.viewport.from && !line.text.includes("[")) continue

@@ -1,5 +1,5 @@
 import "./style.css"
-import { Annotation, Compartment, EditorSelection, EditorState, Prec, StateEffect, Text, Transaction } from "@codemirror/state"
+import { Annotation, ChangeSet, Compartment, EditorSelection, EditorState, Prec, StateEffect, Text, Transaction } from "@codemirror/state"
 import {
   Decoration,
   type DecorationSet,
@@ -11,6 +11,7 @@ import {
   highlightActiveLineGutter,
   keymap,
   lineNumbers,
+  rectangularSelection,
   type KeyBinding,
 } from "@codemirror/view"
 import {
@@ -39,8 +40,6 @@ import {
   openSearchPanel,
   search,
   searchKeymap,
-  selectNextOccurrence,
-  selectSelectionMatches,
   replaceAll,
   setSearchQuery,
 } from "@codemirror/search"
@@ -50,6 +49,8 @@ import { listen } from "@tauri-apps/api/event"
 import { homeDir } from "@tauri-apps/api/path"
 import { ask, open, save } from "@tauri-apps/plugin-dialog"
 import { cursorsAtLineEnds, deleteLines, insertLineAbove } from "./lines.ts"
+import { selectAllOccurrences, selectNextOccurrence } from "./occurrences.ts"
+import { nextDiagnosticOfSeverity } from "./diagnostics.ts"
 import { fileIconUrl, folderIconUrlFor, iconImg, initIconTheme, loadFolderIcons } from "./icons.ts"
 import { makeExcluder, prunableNames } from "./glob.ts"
 import { configDir, DEFAULT_INDENT, loadSettings } from "./settings.ts"
@@ -61,11 +62,12 @@ import { toggleQuotes } from "./quotes.ts"
 import { sortSelectedLines } from "./linesort.ts"
 import { overtypeInput, toggleOvertype } from "./overtype.ts"
 import { colorsExtension } from "./colors.ts"
-import { owoEnabled, owoExtension, setOwoEnabled } from "./owo.ts"
+import { installOwoCopy, owoEnabled, owoExtension, owoNodes, owoText, setOwoEnabled } from "./owo.ts"
 import { refreshDecorations, setTextReplace, textReplaceExtension } from "./textreplace.ts"
 import { runFormatters } from "./format.ts"
 import { runAutoRegex } from "./autoregex-io.ts"
-import { forEachDiagnostic, forceLinting, linter, lintGutter, nextDiagnostic, previousDiagnostic } from "@codemirror/lint"
+import { type Diagnostic, forEachDiagnostic, forceLinting, linter, lintGutter, nextDiagnostic, previousDiagnostic } from "@codemirror/lint"
+import { type Fix, fixText } from "./autoregex.ts"
 import { go } from "@codemirror/lang-go"
 import { json } from "@codemirror/lang-json"
 import { javascript } from "@codemirror/lang-javascript"
@@ -81,6 +83,7 @@ import { copyCursorLines, copyLines, hasSelection, pasteCopiedLines } from "./li
 import { applyBackground } from "./background.ts"
 import { lspDecoField, lspOffset, setDiags, setSemantic, type LspDiag } from "./lspdecos.ts"
 import { configureTerminals, focusTerminal, killTerminal, newTerminal, sendToFocusedTerminal, terminalHasFocus, terminalVisible, toggleTerminal, toggleTerminalMaximized } from "./terminal.ts"
+import { contentChanges } from "./lspsync.ts"
 import { LspManager, pathToUri, uriToPath, type LspDiagnostic, type LspLocation } from "./lsp.ts"
 import { voidTheme } from "./theme.ts"
 import { formatPython, pybraceExtension, pybraceField } from "./pybrace.ts"
@@ -101,21 +104,43 @@ const errorEl = document.getElementById("error")!
 const infoEl = document.getElementById("info")!
 const editorsEl = document.getElementById("editors")!
 
-/** The message shown in the status bar right now, without its timestamp ("" when none). */
+/** The message shown in the status bar right now, without its timestamp ("" when none), and when it was shown. */
 let shownError = ""
+let shownAt = ""
 const pad2 = (n: number) => String(n).padStart(2, "0")
 
 /** Shows `msg` with the time it happened; an empty message clears the status bar. */
 function showErrorToUser(msg: string): void {
   shownError = msg
   if (msg === "") {
-    errorEl.textContent = ""
+    shownAt = ""
     errorEl.title = ""
-    return
+    return renderError()
   }
   const now = new Date()
-  errorEl.textContent = `${pad2(now.getHours())}:${pad2(now.getMinutes())}:${pad2(now.getSeconds())}  ${msg}`
+  shownAt = `${pad2(now.getHours())}:${pad2(now.getMinutes())}:${pad2(now.getSeconds())}`
   errorEl.title = `${now.toLocaleString()}\n${msg}` // the bar cuts long messages off
+  renderError()
+}
+
+/** Draws the status bar message (owoified when that is on; the tooltip keeps the real text). */
+function renderError(): void {
+  if (shownError === "") errorEl.replaceChildren()
+  else errorEl.replaceChildren(`${shownAt}  `, ...owoNodes(shownError))
+}
+
+// Double click on the message copies it (the real text, without the time and not owoified). The bar itself cannot be
+// selected: clicks outside the panes are kept from taking the focus away.
+errorEl.addEventListener("dblclick", () => {
+  if (shownError === "") return
+  void navigator.clipboard.writeText(shownError)
+})
+
+/** Redraws the UI text that is owoified (after owoify was switched on or off). */
+function refreshOwoUi(): void {
+  renderError()
+  groups.forEach(renderTabs)
+  if (!paletteEl.hidden && promptResolve === null) renderPicker()
 }
 window.addEventListener("error", (e) => showErrorToUser(e.message))
 window.addEventListener("unhandledrejection", (e) =>
@@ -259,6 +284,18 @@ async function revealActiveFile(): Promise<void> {
   const path = focused.active.path
   if (path === null) throw new Error("This file has not been saved yet, so it is not in any folder")
   await invoke("reveal_in_file_manager", { path })
+}
+
+/** Selects the next diagnostic of one severity in the focused file, or says there is none. */
+function gotoNextDiagnostic(severity: "error" | "warning" | "info"): void {
+  if (!nextDiagnosticOfSeverity(focused.view, severity)) showErrorToUser(`No ${severity}s in this file`)
+}
+
+/** A diagnostic's message for its tooltip, owoified like the rest of the UI text. */
+function owoMessage(message: string): Node {
+  const el = document.createElement("span")
+  el.append(...owoNodes(message))
+  return el
 }
 
 function toggleCommentOrError(view: EditorView): boolean {
@@ -575,11 +612,31 @@ document.addEventListener("focusin", (e) => {
   if (t.closest(".term-pane")) lastPaneIsTerminal = true
   else if (t.closest(".cm-editor")) lastPaneIsTerminal = false
 })
+/** True when the page's text selection is inside a tooltip (hover info, diagnostics). */
+function selectionInTooltip(): boolean {
+  const node = getSelection()?.anchorNode
+  if (node === null || node === undefined) return false
+  return (node instanceof Element ? node : node.parentElement)?.closest(".cm-tooltip") != null
+}
+// With the focus left on a tooltip's text, Ctrl+C copies it; any other key goes back to the editor it was meant for.
+window.addEventListener(
+  "keydown",
+  (e) => {
+    if (document.activeElement !== document.body || !selectionInTooltip()) return
+    if (e.key === "Control" || e.key === "Shift" || e.key === "Alt" || e.key === "Meta") return
+    if (e.ctrlKey && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "c") return
+    getSelection()!.removeAllRanges()
+    if (lastPaneIsTerminal && terminalVisible()) focusTerminal()
+    else focused.view.focus()
+  },
+  true,
+)
 // If the focus still ends up nowhere (while this window is active and no picker is open), give it back.
 document.addEventListener("focusout", (e) => {
   if (e.relatedTarget !== null) return
   requestAnimationFrame(() => {
     if (!document.hasFocus() || !paletteEl.hidden || document.activeElement !== document.body) return
+    if (selectionInTooltip()) return // text is being selected in a hover tooltip to copy it: giving the editor the focus would drop that
     if (lastPaneIsTerminal && terminalVisible()) focusTerminal()
     else focused.view.focus()
   })
@@ -701,12 +758,12 @@ function renderHover(text: string): HTMLElement {
   text.split("```").forEach((part, i) => {
     if (i % 2 === 1) {
       const pre = document.createElement("pre")
-      pre.textContent = part.replace(/^[^\n]*\n/, "").trimEnd()
+      pre.replaceChildren(...owoNodes(part.replace(/^[^\n]*\n/, "").trimEnd()))
       root.append(pre)
     } else if (part.trim() !== "") {
       const p = document.createElement("div")
       p.className = "hover-text"
-      p.textContent = part.trim().replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+      p.replaceChildren(...owoNodes(part.trim().replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")))
       root.append(p)
     }
   })
@@ -730,7 +787,7 @@ const lspHover = hoverTooltip(async (view, pos) => {
   const from = res.range ? docPos(view, res.range.start) : (word?.from ?? pos)
   const to = res.range ? docPos(view, res.range.end) : (word?.to ?? pos)
   return { pos: from, end: to, above: true, create: () => ({ dom: renderHover(text) }) }
-})
+}, { hideOnChange: true })
 
 const COMPLETION_TYPES: Record<number, string> = {
   2: "method", 3: "function", 4: "function", 5: "property", 6: "variable", 7: "class", 8: "interface",
@@ -815,11 +872,25 @@ lsp.onApplyEdit = async (edit) => {
   }
 }
 
+/** Replaces the whole match behind an auto-regex diagnostic (now at `from`..`to`) with what `fix` makes of it. */
+function applyAutoRegexFix(view: EditorView, fix: Fix, from: number, to: number): void {
+  const matchFrom = from - fix.before
+  const matchTo = to + fix.after
+  view.dispatch({ changes: { from: matchFrom, to: matchTo, insert: fixText(view.state.doc.toString(), fix, matchFrom, matchTo) }, userEvent: "input.fix" })
+}
+
 async function codeActions(): Promise<void> {
   const view = focused.view
   const path = focused.active.path
-  if (path === null) throw new Error("save the file first: language servers need a file path")
   const sel = view.state.selection.main
+  // The @replace fixes of the auto-regex diagnostics under the selection come first; they need no language server.
+  const ruleFixes: Item[] = []
+  forEachDiagnostic(view.state, (d, from, to) => {
+    if (from > sel.to || to < sel.from) return
+    for (const a of d.actions ?? []) ruleFixes.push({ label: a.name, run: () => a.apply(view, from, to) })
+  })
+  if (ruleFixes.length > 0 && (path === null || !lsp.handles(path))) return showPicker(ruleFixes, "Code actions")
+  if (path === null) throw new Error("save the file first: language servers need a file path")
   const pos = (offset: number) => {
     const l = view.state.doc.lineAt(offset)
     return { line: l.number - 1, character: offset - l.from }
@@ -840,7 +911,7 @@ async function codeActions(): Promise<void> {
     },
   }))
   const actions = answers.flatMap(({ server, result }) => ((result as any[] | null) ?? []).map((action) => ({ server, action })))
-  if (actions.length === 0) return showErrorToUser("No code actions here")
+  if (actions.length === 0 && ruleFixes.length === 0) return showErrorToUser("No code actions here")
   const run = async (server: string, action: any) => {
     if (typeof action.command === "string") return execServerCommand(path, action, server) // a bare Command
     let a = action
@@ -849,7 +920,7 @@ async function codeActions(): Promise<void> {
     if (a.command) await execServerCommand(path, a.command, server)
   }
   showPicker(
-    actions.map(({ server, action }) => ({ label: action.title, run: () => run(server, action) })),
+    [...ruleFixes, ...actions.map(({ server, action }): Item => ({ label: action.title, run: () => run(server, action) }))],
     "Code actions",
   )
 }
@@ -881,8 +952,12 @@ async function renameSymbol(): Promise<void> {
   if (path === null) throw new Error("save the file first: language servers need a file path")
   const word = view.state.wordAt(view.state.selection.main.head)
   if (!word) return showErrorToUser("Put the cursor on a token to rename it")
-  const name = await promptText("New name", view.state.sliceDoc(word.from, word.to))
-  if (name === null || name === "" || name === view.state.sliceDoc(word.from, word.to)) return
+  // Ask the server first, so a token that cannot be renamed is reported before a name is typed, not after.
+  const prepared = await lsp.prepareRename(path, lspRoot(path), lspPosition(view))
+  if (prepared === null) return showErrorToUser("Cannot rename here")
+  const current = prepared === undefined ? view.state.sliceDoc(word.from, word.to) : (prepared.placeholder ?? view.state.sliceDoc(docPos(view, prepared.range.start), docPos(view, prepared.range.end)))
+  const name = await promptText("New name", current)
+  if (name === null || name === "" || name === current) return
   const res = await lsp.call("textDocument/rename", path, lspRoot(path), {
     textDocument: { uri: pathToUri(path) },
     position: lspPosition(view),
@@ -945,8 +1020,9 @@ const vscodeKeys: KeyBinding[] = [
   { key: "Mod-x", run: cutOrDeleteLines },
   { key: "Mod-c", run: copyLines },
   { key: "Mod-e", run: selectNextOccurrence, preventDefault: true },
-  { key: "Mod-Shift-l", run: selectSelectionMatches, preventDefault: true },
-  { key: "Shift-Alt-i", run: run(revealActiveFile), preventDefault: true },
+  { key: "Mod-Shift-l", run: selectAllOccurrences, preventDefault: true },
+  { key: "Shift-Alt-i", run: cursorsAtLineEnds, preventDefault: true },
+  { key: "Shift-Alt-o", run: run(revealActiveFile), preventDefault: true },
   { key: "Mod-Shift-\\", run: cursorMatchingBracket },
   { key: "Mod-ArrowUp", run: indentJumpUp, shift: selectIndentJumpUp },
   { key: "Mod-ArrowDown", run: indentJumpDown, shift: selectIndentJumpDown },
@@ -1037,8 +1113,11 @@ const commands: Item[] = [
   { label: "Toggle Quote Style (Ctrl+')", run: () => toggleQuotes(focused.view) },
   ...CASES.map((c) => ({ label: `Format Selection as Case: ${c.label}`, run: () => changeCase(focused.view, c.id) })),
   { label: "Delete Line", run: () => deleteLines(focused.view) },
-  { label: "Reveal Active File in File Manager (Shift+Alt+I)", run: revealActiveFile },
-  { label: "Add Cursors to Line Ends", run: () => cursorsAtLineEnds(focused.view) },
+  { label: "Reveal Active File in File Manager (Shift+Alt+O)", run: revealActiveFile },
+  { label: "Go to Next Error", run: () => gotoNextDiagnostic("error") },
+  { label: "Go to Next Warning", run: () => gotoNextDiagnostic("warning") },
+  { label: "Go to Next Info", run: () => gotoNextDiagnostic("info") },
+  { label: "Add Cursors to Line Ends (Shift+Alt+I)", run: () => cursorsAtLineEnds(focused.view) },
   { label: "Expand Selection to Next Brackets", run: () => expandBracketSection(focused.view) },
   { label: "Shrink Selection", run: () => shrinkBracketSection(focused.view) },
 ]
@@ -1069,6 +1148,8 @@ function makeState(doc: string, path: string | null): EditorState {
       EditorState.allowMultipleSelections.of(true),
       // Ctrl+click (and drag) adds a new cursor / selection range.
       EditorView.clickAddsSelectionRange.of((e) => e.ctrlKey),
+      // Middle button (drag): a cursor on every line from the press to the release, like VS Code. Never pastes the selection.
+      rectangularSelection({ eventFilter: (e) => e.button === 1 }),
       Prec.highest(keymap.of([{ key: "Tab", run: acceptCompletion }])),
       autocompletion({ override: [lspComplete] }),
       lspHover,
@@ -1090,17 +1171,21 @@ function makeState(doc: string, path: string | null): EditorState {
         async (view) => {
           const res = await runAutoRegex(view.state.doc.toString(), groupOfView(view).active.path, workspace, true)
           reportRuleErrors(res.errors)
-          const out = res.diagnostics.map((d) => ({ from: d.from, to: d.to, severity: d.severity, message: d.message }))
+          const out: Diagnostic[] = res.diagnostics.map((d) => ({
+            from: d.from,
+            to: d.to,
+            severity: d.severity,
+            message: d.message,
+            renderMessage: () => owoMessage(d.message),
+            // Each @replace of the rule is its own fix (buttons in the tooltip, and entries of the code actions list).
+            actions: d.fixes.map((f) => ({ name: `Replace with "${f.replace}"`, apply: (v: EditorView, from: number, to: number) => applyAutoRegexFix(v, f, from, to) })),
+          }))
           const sev = [undefined, "error", "warning", "info", "hint"] as const
           // Server diagnostics live in the editor state, already mapped through every edit since they arrived.
           for (const d of view.state.field(lspDecoField).diags) {
             if (d.tags?.includes(1) && d.severity === 4) continue // unused-code hint: shown dimmed, not underlined
-            out.push({
-              from: d.from,
-              to: d.to,
-              severity: sev[d.severity] as "error",
-              message: d.source ? `${d.message} (${d.source})` : d.message,
-            })
+            const message = d.source ? `${d.message} (${d.source})` : d.message
+            out.push({ from: d.from, to: d.to, severity: sev[d.severity] as "error", message, renderMessage: () => owoMessage(message) })
           }
           return out
         },
@@ -1132,6 +1217,9 @@ function makeState(doc: string, path: string | null): EditorState {
         focus: (_e, v) => {
           setFocused(groupOfView(v))
         },
+        // The webview pastes the primary selection on a middle button release; the press is taken by rectangularSelection.
+        mouseup: (e) => e.button === 1,
+        auxclick: (e) => e.button === 1,
       }),
       EditorView.updateListener.of(onUpdate),
     ],
@@ -1150,11 +1238,11 @@ function makeBuffer(path: string | null, text: string, key?: string): Buffer {
  * Brings the language servers up to date with `doc`, the new text of `path`: a change for a file they have, the whole file
  * for one they did not have yet (its "#!" line may just have started to select a server). True when some server handles it.
  */
-function lspSync(path: string, doc: Text): boolean {
+function lspSync(path: string, doc: Text, edit: { before: Text; changes: ChangeSet } | null): boolean {
   const root = lspRoot(path)
   const setChanged = lsp.setFirstLine(path, root, doc.line(1).text, () => doc.toString())
   if (!lsp.handles(path)) return false
-  if (lsp.isOpen(path)) lsp.change(path, root, doc.toString())
+  if (lsp.isOpen(path)) lsp.change(path, root, () => doc.toString(), edit === null ? null : contentChanges(edit.before, edit.changes))
   else lsp.open(path, root, doc.toString())
   if (setChanged) applyDiagnostics(path)
   return true
@@ -1165,7 +1253,7 @@ function onUpdate(u: ViewUpdate): void {
   if (u.docChanged) {
     const buf = g.active
     if (buf.path !== null && !u.transactions.some((t) => t.annotation(synced))) {
-      if (lspSync(buf.path, u.state.doc)) scheduleSemantic(buf.path)
+      if (lspSync(buf.path, u.state.doc, { before: u.startState.doc, changes: u.changes })) scheduleSemantic(buf.path)
     }
     // Keep every other view of the same file identical.
     if (!u.transactions.some((t) => t.annotation(synced))) {
@@ -1275,7 +1363,7 @@ function renderTabs(g: Group): void {
       tab.className = "tab" + (b === g.active ? " active" : "")
       tab.title = b.path ?? "untitled"
       const label = document.createElement("span")
-      label.textContent = `${b.dirty ? "● " : ""}${baseName(b.path)}`
+      label.replaceChildren(b.dirty ? "● " : "", ...owoNodes(baseName(b.path)))
       const icons = fileIcons(b.path)
       const close = document.createElement("span")
       close.className = "tab-close"
@@ -1734,6 +1822,7 @@ async function applySettings(): Promise<void> {
   }
   setOwoEnabled(settings["owoify.enabled"])
   refreshAllViews()
+  refreshOwoUi()
 }
 
 // ---- Files changed by other programs ------------------------------------------------
@@ -1768,7 +1857,7 @@ async function reloadFromDisk(path: string): Promise<void> {
       b.state = tr.state
       if (b.scroll !== null) b.scroll = b.scroll.map(tr.changes) ?? null
     }
-    lspSync(path, diskDoc)
+    lspSync(path, diskDoc, null)
   }
   updateDirty(bufs[0].key, liveDoc(bufs[0]))
 }
@@ -1805,6 +1894,7 @@ async function openTextReplaceFile(): Promise<void> {
 function toggleOwo(): void {
   setOwoEnabled(!owoEnabled())
   refreshAllViews()
+  refreshOwoUi()
 }
 
 // ---- Quick open ----------------------------------------------------------------
@@ -2024,7 +2114,8 @@ function renderPicker(): void {
     pickerSource !== null || q === ""
       ? pickerItems
       : pickerItems
-          .map((item) => ({ item, score: fuzzyPath(q, item.label) }))
+          // What is typed may be the real text or the owoified text that is shown.
+          .map((item) => ({ item, score: Math.max(fuzzyPath(q, item.label), fuzzyPath(q, owoText(item.label))) }))
           .filter((m) => m.score >= 0)
           .sort((a, b) => b.score - a.score)
           .map((m) => m.item)
@@ -2033,7 +2124,7 @@ function renderPicker(): void {
   paletteList.replaceChildren(
     ...pickerMatches.map((item, i) => {
       const li = document.createElement("li")
-      li.append(...fileIcons(item.path ?? null), item.label)
+      li.append(...fileIcons(item.path ?? null), ...owoNodes(item.label))
       if (i === pickerIndex) li.className = "active"
       li.onmousedown = (e) => {
         e.preventDefault()
@@ -2133,6 +2224,7 @@ paletteInput.addEventListener("blur", () => {
 })
 
 // ---- Start -----------------------------------------------------------------------
+installOwoCopy()
 void initIconTheme().then(() => groups.forEach(renderTabs))
 const firstGroup = createGroup(0, makeBuffer(null, ""))
 setFocused(firstGroup)

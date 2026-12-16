@@ -9,8 +9,8 @@ Then:
 Tests: `npm test` (pybrace logic), `npm run build` (typecheck + bundle).
 
 ## Keys
-^e next occurrence / add cursor, ^+l all occurrences, ^!up/down add cursor above/below,
-^click or ^drag new cursor, ^d delete line, ^z / ^+z undo / redo, ^u / ^+u cursor undo / redo (one step per move, including ^e and ^+l, restoring every cursor), ^a select all,
+^e next occurrence / add cursor, ^+l all occurrences (with nothing selected, ^e and ^+l first take the word around the cursor, so ^+l alone selects every occurrence of it; both match the way the find box does: !c match case and !w whole word decide whether `Foo` also finds `foo` and `foo` also finds `foobar`), ^!up/down add cursor above/below,
+^click or ^drag new cursor, middle button (drag) a cursor on every line from the press to the release (never pastes), ^d delete line, ^z / ^+z undo / redo, ^u / ^+u cursor undo / redo (one step per move, including ^e and ^+l, restoring every cursor), ^a select all,
 ^f find (!r regex, !w word, !c case), ^+f find+replace, ^+\ matching bracket,
 +!right / +!left grow/shrink selection by bracket section, ^up/^down (and !up/!down) indent-jump,
 ^+i format (pybrace blank lines), ^+p command palette, ^o open, ^s save, ^+s save as.
@@ -25,10 +25,10 @@ src-tauri/           Rust shell (read_text / write_text commands, dialog plugin)
 ^k o open folder (the picker starts in ~), ^p go to file in workspace, ^+o go to symbol in the file (needs a language server), ^+t reopen the last closed file, ^tab / ^+tab next / previous file, ^k u close all, ^w close file,
 ^\ split right (same file, kept in sync), ^!left / ^!right move the active tab to the split on that side
 (creates a split if there is none, removes a split that becomes empty), !left / !right go back / forward through the
-cursor history (same as the browser back / forward keys and the mouse side buttons), +!i show the active file in the file manager, palette "Add Cursors to Line Ends" (was +!i) puts a cursor at the end of each
-selected line, ^+!f search the workspace and all open files, ^+j maximize / restore the terminal panes.
+cursor history (same as the browser back / forward keys and the mouse side buttons), +!o show the active file in the file manager, +!i puts a cursor at the end of each
+selected line (also in the palette as "Add Cursors to Line Ends"), ^+!f search the workspace and all open files, ^+j maximize / restore the terminal panes.
 ^c / ^x without a selection copy / cut the whole line; pasting that puts it above the cursor's line.
-F8 / !f8 select the next / previous error, warning or info of the file (wraps around); the status bar shows how many of each the active file has, next to Ln/Col. ^/ toggles comments in JSON/JSONC (`//`) and in `#` comment files (shell, nix, toml, Makefile, ...); for a file type with no known comment syntax it says so instead of selecting everything. ^' cycles the string under the cursor through ' " ` (re-escaping what is inside). The palette has "Format Selection as Case" for lowercase, UPPERCASE, Title, Sentence, swap, camelCase, PascalCase, snake_case, CONSTANT_CASE, kebab-case, Train-Case, dot.case and path/case (on the selection, or the word under each cursor). ^+enter inserts a line above, ^g goes to a line, Insert toggles overtype (block cursor). Tab / +tab / ^] / ^[ indent by the `indent` setting. In the search panel ^!enter replaces all. Syntax highlighting also follows the `#!` line for files with no known extension.
+F8 / !f8 select the next / previous error, warning or info of the file (wraps around), and the palette has "Go to Next Error", "Go to Next Warning" and "Go to Next Info" for one kind only; the status bar shows how many of each the active file has, next to Ln/Col. ^/ toggles comments in JSON/JSONC (`//`) and in `#` comment files (shell, nix, toml, Makefile, ...); for a file type with no known comment syntax it says so instead of selecting everything. ^' cycles the string under the cursor through ' " ` (re-escaping what is inside). The palette has "Format Selection as Case" for lowercase, UPPERCASE, Title, Sentence, swap, camelCase, PascalCase, snake_case, CONSTANT_CASE, kebab-case, Train-Case, dot.case and path/case (on the selection, or the word under each cursor). ^+enter inserts a line above, ^g goes to a line, Insert toggles overtype (block cursor). Tab / +tab / ^] / ^[ indent by the `indent` setting. In the search panel ^!enter replaces all. Syntax highlighting also follows the `#!` line for files with no known extension.
 
 `e file1 file2` run from a terminal inside the editor opens the files in that same window (a folder, or a run from outside the editor, still opens a new window). This assumes `e` starts this binary with its environment inherited.
 
@@ -58,7 +58,7 @@ Ctrl+Shift+M or the palette command "Math on Selections" (ported from the VS Cod
 Rules go in comments of the file you edit (`# @name`, `# @regex`, `# @replace`, `# @flags`, `# @full`, `# @untilfail`, `# @file`,
 `# @js` ... `# @endjs`, `# @info/@warn/@error` + `@errgroup`, `# @endregex`), in `<workspace>/replace.regex`, and in
 `~/.config/dev.rsa17826.void-editor/replace.regex` (read fresh every time). They are applied on save and by the format key;
-`@info/@warn/@error` rules show as squiggles and gutter markers while you type. Not ported: @js shadow-file language features,
+`@info/@warn/@error` rules show as squiggles and gutter markers while you type. Any number of `@replace` lines after an `@info/@warn/@error` are fixes for it: each is its own button in the squiggle's tooltip and its own entry in ^. (code actions), and replaces the whole match (`$1` etc. work); nothing is replaced on save or format for such a rule. Without an `@info/@warn/@error` only the first `@replace` is used. Not ported: @js shadow-file language features,
 prettier for @js blocks, `@` completion, folding, and the TextMate grammar for rule files.
 
 settings.jsonc (global or `<workspace>/.void/settings.jsonc`):
@@ -76,7 +76,7 @@ Alt+Shift+G runs the steps for the file in the listed order. They are looked up 
 ## Text replace and owoify
 
 - `textreplace.json` (flat `{"KEY": "replacement"}`) is read from `<configDir>/textreplace.json` and `<workspace>/textreplace.json`; the workspace file wins. Replacements are display-only (the file is unchanged); longer keys win. It reloads on window focus and on saving the file. Commands: "Text Replace: Reload", "Text Replace: Open / Create textreplace.json".
-- Owoify is display-only too, on by default; toggle with the "Owoify: Toggle" command or the `"owoify.enabled"` setting. Lines over 2000 characters are skipped, and words inside textreplace matches are left alone.
+- Owoify is display-only too, on by default; toggle with the "Owoify: Toggle" command or the `"owoify.enabled"` setting. Lines over 2000 characters are skipped, and words inside textreplace matches are left alone. It also applies to the UI text: the status bar messages, tab names, palette entries, diagnostic tooltips and hover docs (copying owoified UI text gives the real words). Typing in the palette matches either the real or the owoified text.
 
 ## Focus
 
@@ -100,7 +100,7 @@ A file can have more than one server: every `lsp` entry whose `extensions` conta
 
 Ctrl+N new file. Ctrl+U / Ctrl+Shift+U (and the BrowserBack/BrowserForward keys, XF86Back/Forward) move through the cross-file cursor history. Mouse back/forward buttons (or the Navigate Back/Forward commands) walk a cursor history shared by all files; Alt+Up/Down move lines, Shift+Alt+Up/Down duplicate them.
 
-Also: hover shows token info, F2 renames the token under the cursor (edits open as unsaved buffers), autocomplete pops up while typing (Enter/Tab accepts), F12 on a definition shows its references, and jumps only scroll when the target is outside the middle 66% of the view, then centre it.
+Also: hover shows token info, F2 renames the token under the cursor (the language server is asked first, so a token that cannot be renamed says so before a name is typed; edits open as unsaved buffers), the text of hover tooltips can be selected and copied (it hides when you start typing), autocomplete pops up while typing (Enter/Tab accepts), F12 on a definition shows its references, and jumps only scroll when the target is outside the middle 66% of the view, then centre it.
 
 ## Terminal
 
@@ -125,7 +125,7 @@ In settings: `"background.image": "/path/bg.png"`, `"background.sticker": "/path
 
 ## More keys
 
-Ctrl+. opens the language server's code actions for the selection/cursor (quick fixes, refactors); Ctrl+, opens (and creates, if missing, copying an old `settings.json` into it) the user `settings.jsonc`, and saving it re-applies background, owoify and language-server settings. A file counts as unsaved only while its text differs from what is on disk (typing and then undoing leaves it saved), and it is saved when the focus leaves its editor for a terminal, another split or another window. Errors in the status bar start with the time they happened. Files changed by other programs are reloaded within a second; if you have unsaved edits in that file you are asked first.
+Ctrl+. opens the language server's code actions for the selection/cursor (quick fixes, refactors); Ctrl+, opens (and creates, if missing, copying an old `settings.json` into it) the user `settings.jsonc`, and saving it re-applies background, owoify and language-server settings. A file counts as unsaved only while its text differs from what is on disk (typing and then undoing leaves it saved), and it is saved when the focus leaves its editor for a terminal, another split or another window. Errors in the status bar start with the time they happened. Double click the message to copy it. Files changed by other programs are reloaded within a second; if you have unsaved edits in that file you are asked first.
 
 Settings files may contain `//` and `/* */` comments and trailing commas. A broken settings file never blocks saving or opening files; the error is shown in the status bar. Code-action commands that the server expects the editor to run itself are handled in `CLIENT_COMMANDS` (`src/main.ts`; currently `json.sort`).
 

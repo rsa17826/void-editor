@@ -1,4 +1,4 @@
-import { diffOps, owowify } from "../src/owo.ts"
+import { diffOps, owoPieces, owowify, owoText } from "../src/owo.ts"
 import { replacementsIn, setTextReplace } from "../src/textreplace.ts"
 import assert from "node:assert/strict"
 
@@ -21,4 +21,12 @@ assert.deepEqual(replacementsIn("a TODO and console.log(any)"), [
 ])
 assert.throws(() => setTextReplace({ "": "x" }))
 assert.throws(() => setTextReplace({ a: 1 as unknown as string }))
+// UI text: every changed word remembers its original, so what is copied is the real text
+const ui = "Cannot rename program, no errors (see main.ts)"
+const pieces = owoPieces(ui)
+assert.equal(pieces.map((p) => p.orig ?? p.text).join(""), ui)
+assert.equal(pieces.map((p) => p.text).join(""), owoText(ui))
+assert.ok(pieces.some((p) => p.orig === "program" && p.text === owowify("program")))
+assert.ok(owoText(ui) !== ui)
+assert.deepEqual(owoPieces(""), [])
 console.log("owo/textreplace ok")

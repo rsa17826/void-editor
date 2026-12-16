@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core"
 import { listen } from "@tauri-apps/api/event"
 import type { LspDef } from "./settings.ts"
 import { selectorsMatch, shebangInterpreter } from "./filekind.ts"
+import type { LspContentChange } from "./lspsync.ts"
 
 export interface LspPosition {
   line: number
@@ -53,6 +54,10 @@ class Server {
   /** True once the server answered `initialize`; requests that combine servers only wait for these. */
   up = false
   legend: { tokenTypes: string[]; tokenModifiers: string[] } | null = null
+  /** True when the server can say in advance (textDocument/prepareRename) whether a position can be renamed. */
+  canPrepareRename = false
+  /** What the server wants in didChange: 1 the whole text, 2 only what changed. (Whole text when it does not say.) */
+  syncKind = 1
   /** uri -> latest diagnostics and the document version they were computed for */
   diagnostics = new Map<string, { version: number | undefined; items: LspDiagnostic[] }>()
 
@@ -101,7 +106,7 @@ class Server {
           definition: { linkSupport: false },
           references: {},
           hover: { contentFormat: ["markdown", "plaintext"] },
-          rename: {},
+          rename: { prepareSupport: true },
           codeAction: {
             codeActionLiteralSupport: {
               codeActionKind: {
@@ -116,6 +121,9 @@ class Server {
       },
     }, true)
     this.legend = init.capabilities.semanticTokensProvider?.legend ?? null
+    this.canPrepareRename = init.capabilities.renameProvider?.prepareProvider === true
+    const sync = init.capabilities.textDocumentSync
+    this.syncKind = typeof sync === "number" ? sync : (sync?.change ?? 1)
     this.notify("initialized", {})
   }
 
@@ -305,18 +313,23 @@ export class LspManager {
     }
   }
 
-  change(path: string, root: string, text: string): void {
+  /**
+   * Tells the servers the file changed. `text` is the new whole text (asked for only when a server needs it) and `edits`
+   * what changed, when that is known: servers that take incremental changes are sent just that, so a keystroke does not
+   * cost a copy of the whole file per server.
+   */
+  change(path: string, root: string, text: () => string, edits: LspContentChange[] | null): void {
     const uri = pathToUri(path)
     const version = this.versions.get(uri)
     if (version === undefined) throw new Error(`lsp: ${path} changed before it was opened`)
     this.versions.set(uri, version + 1)
+    let whole: string | undefined
     for (const s of this.serversFor(path, root)) {
-      this.afterReady(s, () =>
-        s.notify("textDocument/didChange", {
-          textDocument: { uri, version: version + 1 },
-          contentChanges: [{ text }],
-        }),
-      )
+      // Each server's notifications are queued in order behind its didOpen, so edits always follow the text they apply to.
+      this.afterReady(s, () => {
+        const contentChanges: unknown[] = edits !== null && s.syncKind === 2 ? edits : [{ text: (whole ??= text()) }]
+        s.notify("textDocument/didChange", { textDocument: { uri, version: version + 1 }, contentChanges })
+      })
     }
   }
 
@@ -401,6 +414,24 @@ export class LspManager {
     const s = server === undefined ? servers[0] : servers.find((x) => x.id === server)
     if (!s) throw new Error(`language server ${server} does not handle ${path}`)
     return s.request(method, params)
+  }
+
+  /**
+   * Asks the first server of the file whether the token at `pos` can be renamed, before anything is asked of the user.
+   * Null: it cannot. Undefined: that server cannot tell in advance. Otherwise the range that would be renamed
+   * (and the server's suggested name, if it has one).
+   */
+  async prepareRename(path: string, root: string, pos: LspPosition): Promise<{ range: LspRange; placeholder?: string } | null | undefined> {
+    const servers = this.serversFor(path, root)
+    if (servers.length === 0) throw new Error(`no language server configured for ${path}`)
+    const s = servers[0]
+    await s.ready
+    if (!s.canPrepareRename) return undefined
+    const res = await s.request("textDocument/prepareRename", { textDocument: { uri: pathToUri(path) }, position: pos })
+    if (res === null) return null
+    if (res.defaultBehavior === true) return undefined
+    if (res.start !== undefined) return { range: res }
+    return { range: res.range, placeholder: res.placeholder }
   }
 
   /**

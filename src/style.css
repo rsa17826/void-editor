@@ -106,6 +106,9 @@ body.has-bg #editors, body.has-bg .group, body.has-bg .tabs, body.has-bg .tab, b
 body.has-bg #statusbar, body.has-bg .cm-editor, body.has-bg .cm-scroller, body.has-bg .cm-gutters,
 body.has-bg .cm-activeLine, body.has-bg .cm-activeLineGutter { background-color: transparent !important; }
 body.has-bg .xterm-viewport { background-color: transparent !important; }
+/* The find and replace box: transparent like the rest, its fields and buttons keep only their outline. */
+body.has-bg .cm-panels, body.has-bg .cm-panel, body.has-bg .cm-panels input, body.has-bg .cm-panels button,
+body.has-bg .cm-panels input[type=checkbox] { background-color: transparent !important; }
 body.has-bg .tab.active { background-color: #7860a833 !important; }
 body.has-bg #palette { background: #0f0c1ee8; }
 /* Sticker: pinned bottom right over the editor area, never blocks the mouse.

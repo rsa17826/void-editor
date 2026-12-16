@@ -1,11 +1,23 @@
 // Port of the auto-regex VS Code extension's rule engine (no editor API).
 // Rules live in comments of the edited file, in <workspace>/replace.regex and in the global replace.regex.
 
+/** A replacement offered for a diagnostic (an `@replace` that follows its `@info`/`@warn`/`@error`). */
+export interface Fix {
+  /** The replacement text, as in `@replace` (`$1` etc. work). */
+  replace: string
+  regex: string
+  flags: string
+  /** How far the whole match starts before the diagnostic's range, and ends after it (they differ when `@errgroup` is used). */
+  before: number
+  after: number
+}
+
 export interface Diag {
   from: number
   to: number
   severity: "info" | "warning" | "error"
   message: string
+  fixes: Fix[]
 }
 
 export interface Chunk {
@@ -67,6 +79,22 @@ function runJs(code: string, text: string): { start: number; end: number; text: 
   if (jsCache.size > 200) jsCache.clear()
   jsCache.set(key, result)
   return result
+}
+
+/**
+ * What `fix` replaces the match that is at text[from, to) with. Throws when the text no longer has that match there
+ * (it was edited since the diagnostic was made).
+ */
+export function fixText(text: string, fix: Fix, from: number, to: number): string {
+  const re = new RegExp(fix.regex, fix.flags.replace(/[gdy]/g, "") + "y")
+  re.lastIndex = from
+  const m = re.exec(text)
+  if (m === null || m[0].length !== to - from) {
+    throw new Error(`The text changed since this problem was found: /${fix.regex}/ no longer matches at ${from}`)
+  }
+  re.lastIndex = from
+  const replaced = text.replace(re, fix.replace)
+  return replaced.slice(from, replaced.length - (text.length - to))
 }
 
 function escapeRegExp(s: string): string {
@@ -226,6 +254,7 @@ export function applyRules(opts: RuleOptions): RuleResult {
   let mode = "inactive"
   let startreg = ""
   let replace = ""
+  let replaces: string[] = [] // every @replace of the rule being read
 
   const tokens: Tok[] = []
   function pushChunkTokens(chunk: Chunk, startsAfterChunk: boolean) {
@@ -289,6 +318,7 @@ export function applyRules(opts: RuleOptions): RuleResult {
       untilfail = false
       full = false
       isJs = false
+      replaces = []
       startreg = v
     } else if (mode === "inactive" && token === "js") {
       mode = "started"
@@ -296,6 +326,7 @@ export function applyRules(opts: RuleOptions): RuleResult {
       untilfail = false
       full = false
       isJs = true
+      replaces = []
       startreg = ""
       jsCode = v
     } else if (mode === "started" && isJs && token === "endjs") {
@@ -331,10 +362,12 @@ export function applyRules(opts: RuleOptions): RuleResult {
       name = "unnamed regex"
       mode = "inactive"
       isJs = false
-    } else if (mode === "started" && token === "replace") {
-      mode = "replacing"
-      replace = v
-    } else if (mode === "started" && (token === "info" || token === "warn" || token === "error")) {
+    } else if ((mode === "started" || mode === "replacing" || mode === "diagnosing") && token === "replace") {
+      // With an @info/@warn/@error every @replace is a fix offered for it; without one only the first is used.
+      replaces.push(v)
+      replace = replaces[0]
+      if (mode === "started") mode = "replacing"
+    } else if ((mode === "started" || mode === "replacing") && (token === "info" || token === "warn" || token === "error")) {
       mode = "diagnosing"
       diagMessage = v
       diagSeverity = token === "info" ? "info" : token === "warn" ? "warning" : "error"
@@ -364,11 +397,19 @@ export function applyRules(opts: RuleOptions): RuleResult {
             }
             return String(newText.slice(0, searchOffset + groupIndices[0]).split("\n").length)
           })
+          const matchFrom = searchOffset + match.index!
           diagnostics.push({
             from: searchOffset + startidx,
             to: searchOffset + endidx,
             severity: diagSeverity,
             message: regrep(match[0], re, msg) || name,
+            fixes: replaces.map((r) => ({
+              replace: r,
+              regex: startreg,
+              flags,
+              before: searchOffset + startidx - matchFrom,
+              after: matchFrom + match[0].length - (searchOffset + endidx),
+            })),
           })
         }
       } catch (e) {
@@ -380,11 +421,15 @@ export function applyRules(opts: RuleOptions): RuleResult {
       errgroup = 0
       diagSeverity = "error"
       diagMessage = ""
+      replaces = []
     } else if (mode === "replacing" && token === "endregex") {
       if (noReplace || fileMismatch()) {
         name = "unnamed regex"
         mode = "inactive"
         continue
+      }
+      if (replaces.length > 1) {
+        errors.push(`${name}: only the first @replace is applied; with several @replace the rule needs an @info, @warn or @error, and each is offered as a fix`)
       }
       try {
         regex = new RegExp(startreg, flags)
@@ -412,6 +457,7 @@ export function applyRules(opts: RuleOptions): RuleResult {
       newText = newText.substring(0, from) + body
       name = "unnamed regex"
       mode = "inactive"
+      replaces = []
     }
   }
   return { text: newText, diagnostics, errors }
