@@ -1,1 +1,195 @@
+make +!i create cursor at end of each selected line, make +!o open file in explorer
+make mbutton select range of lines and add new cursor to each, and not paste
+make fast typing actually fast, eg with
+func apply_correction(wrong, right string, triggerKeyCode uint16, entry CorrectionEntry) {
+	// println("asdjkasdjkasdjkads", wrong, right, triggerKeyCode, entry.NoEndActionRequired, conn.PressedKeys())
+	sendMu.Lock()
+	defer sendMu.Unlock()
+	correcting.Store(1)
+	defer correcting.Store(0)
+	events := make([]IMan.WireEvent, 0)
+	var lshiftPressed bool = conn.IsPressedReal(input.KEY_LEFTSHIFT)
+	var rshiftPressed bool = conn.IsPressedReal(input.KEY_RIGHTSHIFT)
+	var lastUsedShift bool = lshiftPressed || rshiftPressed
+	var shiftKeyToUse uint16
+	if lshiftPressed && rshiftPressed {
+		events = append(events, IMan.WireEvent{
+			Type:  input.EV_KEY,
+			Code:  input.KEY_RIGHTSHIFT,
+			Value: int32(0),
+		})
+		shiftKeyToUse = input.KEY_LEFTSHIFT
+	} else if !lshiftPressed && !rshiftPressed {
+		shiftKeyToUse = input.KEY_LEFTSHIFT
+	} else if lshiftPressed {
+		shiftKeyToUse = input.KEY_LEFTSHIFT
+	} else if rshiftPressed {
+		shiftKeyToUse = input.KEY_RIGHTSHIFT
+	}
+	// release held ctrl/alt/meta so the backspaces aren't alt+backspace etc,
+	// they get pressed again right before the trigger key
+	var heldMods []uint16
+	for _, m := range MODIFIER_KEYS {
+		if conn.IsPressedReal(m) {
+			heldMods = append(heldMods, m)
+		}
+	}
+	for _, m := range heldMods {
+		events = append(events, IMan.WireEvent{Type: input.EV_KEY, Code: m, Value: 0})
+	}
+	if len(heldMods) > 0 {
+		events = append(events, IMan.WireEvent{})
+	}
+	// Only backspace/retype the part of "wrong" that actually differs from
+	// "right". If the replacement starts with the same characters as the
+	// mistyped word, those leading characters are already correct on screen
+	// and don't need to be deleted and retyped.
+	commonPrefixLen := 0
+	maxCommon := min(len(right), len(wrong))
+	for commonPrefixLen < maxCommon && wrong[commonPrefixLen] == right[commonPrefixLen] {
+		commonPrefixLen++
+	}
+
+	backspaces := len(wrong) - commonPrefixLen
+	if entry.NoEndActionRequired && entry.Action == "replace" {
+		backspaces--
+	}
+	if backspaces < 0 {
+		log.Panicf("backspaces < 0 [%d] [%v] [%v] [%d]", commonPrefixLen, wrong, right, commonPrefixLen)
+	}
+	right = right[commonPrefixLen:]
+	for range backspaces {
+		events = append(events, []IMan.WireEvent{
+			{
+				Type:  input.EV_KEY,
+				Code:  input.KEY_BACKSPACE,
+				Value: int32(1),
+			},
+			{
+				Type:  input.EV_KEY,
+				Code:  input.KEY_BACKSPACE,
+				Value: int32(0),
+			},
+		}...)
+	}
+	events = append(events, []IMan.WireEvent{
+		{},
+	}...)
+	for _, char := range right {
+		keyInfo := input.CharKeyMap[char]
+		if keyInfo.Shift != lastUsedShift {
+			if keyInfo.Shift {
+				events = append(events, []IMan.WireEvent{
+					{
+						Type:  input.EV_KEY,
+						Code:  shiftKeyToUse,
+						Value: int32(1),
+					},
+					{},
+				}...)
+			} else {
+				events = append(events, []IMan.WireEvent{
+					{
+						Type:  input.EV_KEY,
+						Code:  shiftKeyToUse,
+						Value: int32(0),
+					},
+					{},
+				}...)
+			}
+			lastUsedShift = keyInfo.Shift
+		}
+		events = append(events, []IMan.WireEvent{
+			{
+				Type:  input.EV_KEY,
+				Code:  keyInfo.Code,
+				Value: int32(0),
+			},
+			{
+				Type:  input.EV_KEY,
+				Code:  keyInfo.Code,
+				Value: int32(1),
+			},
+			{
+				Type:  input.EV_KEY,
+				Code:  keyInfo.Code,
+				Value: int32(0),
+			},
+		}...)
+	}
+	if lshiftPressed {
+		events = append(events, IMan.WireEvent{
+			Type:  input.EV_KEY,
+			Code:  input.KEY_LEFTSHIFT,
+			Value: int32(1),
+		})
+	}
+	if rshiftPressed {
+		events = append(events, IMan.WireEvent{
+			Type:  input.EV_KEY,
+			Code:  input.KEY_RIGHTSHIFT,
+			Value: int32(1),
+		})
+	}
+	if lastUsedShift && !(lshiftPressed || rshiftPressed) {
+		events = append(events, IMan.WireEvent{
+			Type:  input.EV_KEY,
+			Code:  shiftKeyToUse,
+			Value: int32(0),
+		})
+	}
+	for _, m := range heldMods {
+		events = append(events, IMan.WireEvent{Type: input.EV_KEY, Code: m, Value: 1})
+	}
+	if len(heldMods) > 0 {
+		events = append(events, IMan.WireEvent{})
+	}
+	if entry.NoEndActionRequired {
+		// pass
+	} else {
+		events = append(events, IMan.WireEvent{})
+		// press trigger key
+		events = append(events, []IMan.WireEvent{
+			{
+				Type:  input.EV_KEY,
+				Code:  triggerKeyCode,
+				Value: int32(0),
+			},
+			{
+				Type:  input.EV_KEY,
+				Code:  triggerKeyCode,
+				Value: int32(1),
+			},
+			// {
+			// 	Type:  input.EV_KEY,
+			// 	Code:  triggerKeyCode,
+			// 	Value: int32(0),
+			// },
+		}...)
+	}
+	events = append(events, []IMan.WireEvent{
+		{},
+	}...)
+	// Initialize context registration handshake
+	for i, stroke := range events {
+		err := send.Send(stroke)
+		if err != nil {
+			panic(err)
+		}
+		if i != 0 && i%20 == 0 {
+			time.Sleep(1 * time.Millisecond)
+		}
+	}
+}
+
+im getting each char pressed visibly removed and retyped, appearing like .1s per char, the terminal i see it almost instantly and same for in other programs
+make using f2 to rename a token check if it can be renamed before showing the popup box instead of after the replacement is submitted
+make ^+l when not selecting anything act same as ^e does selecting the word with the cursor in it, so i don't have to do ^e,^+l
+make the autoregex allow using @warn and @replace with @replace allowing any count and each as separate code action to replace the text with
+make a command palate option for jump to next error/warning/info that does spesificly that one type, f8 still does next of any type
+make it so i can select and copy text from the hover tooltips
+make the hover tooltips disappear when i start typing
+make ^e and ^+l follow the case/word match method of the find and replace when they are enabled/disabled
+make the find and replace box have transparent bg so the bg image shows through the same way the other elements do
+make the owo text apply to the ui elements, like the errors, filenames, palate options, and the hover documentation boxes
 
