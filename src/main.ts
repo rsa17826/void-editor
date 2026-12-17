@@ -2124,7 +2124,10 @@ function renderPicker(): void {
   paletteList.replaceChildren(
     ...pickerMatches.map((item, i) => {
       const li = document.createElement("li")
-      li.append(...fileIcons(item.path ?? null), ...owoNodes(item.label))
+      // One element for the label: the row is a flex box with a gap, and every loose piece of owoified text would be spaced out.
+      const label = document.createElement("span")
+      label.append(...owoNodes(item.label))
+      li.append(...fileIcons(item.path ?? null), label)
       if (i === pickerIndex) li.className = "active"
       li.onmousedown = (e) => {
         e.preventDefault()

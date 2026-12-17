@@ -1,5 +1,3 @@
-make +!i create cursor at end of each selected line, make +!o open file in explorer
-make mbutton select range of lines and add new cursor to each, and not paste
 make fast typing actually fast, eg with
 func apply_correction(wrong, right string, triggerKeyCode uint16, entry CorrectionEntry) {
 	// println("asdjkasdjkasdjkads", wrong, right, triggerKeyCode, entry.NoEndActionRequired, conn.PressedKeys())
@@ -183,13 +181,4 @@ func apply_correction(wrong, right string, triggerKeyCode uint16, entry Correcti
 }
 
 im getting each char pressed visibly removed and retyped, appearing like .1s per char, the terminal i see it almost instantly and same for in other programs
-make using f2 to rename a token check if it can be renamed before showing the popup box instead of after the replacement is submitted
-make ^+l when not selecting anything act same as ^e does selecting the word with the cursor in it, so i don't have to do ^e,^+l
-make the autoregex allow using @warn and @replace with @replace allowing any count and each as separate code action to replace the text with
-make a command palate option for jump to next error/warning/info that does spesificly that one type, f8 still does next of any type
-make it so i can select and copy text from the hover tooltips
-make the hover tooltips disappear when i start typing
-make ^e and ^+l follow the case/word match method of the find and replace when they are enabled/disabled
-make the find and replace box have transparent bg so the bg image shows through the same way the other elements do
-make the owo text apply to the ui elements, like the errors, filenames, palate options, and the hover documentation boxes
-
+make it so i can scroll past the end of the file while the final line is still visible
