@@ -55,6 +55,10 @@
         export GIO_MODULE_DIR="${pkgs.glib-networking}/lib/gio/modules/"
         # Blank window workaround for NVIDIA + Wayland
         export __NV_DISABLE_EXPLICIT_SYNC=1
+        # Without these WebKit loads no GPU driver and draws every frame on the CPU.
+        export __EGL_VENDOR_LIBRARY_DIRS=/run/opengl-driver/share/glvnd/egl_vendor.d
+        export GBM_BACKENDS_PATH=/run/opengl-driver/lib/gbm
+        export LD_LIBRARY_PATH="$LD_LIBRARY_PATH:/run/opengl-driver/lib"
       '';
 
       void-editor = pkgs.rustPlatform.buildRustPackage (finalAttrs: {
@@ -97,11 +101,14 @@
 
         doCheck = false;
 
-        # Language server, formatter and the NVIDIA + Wayland blank-window workaround.
+        # Language server, formatter, the NVIDIA + Wayland blank-window workaround and the system GPU driver.
         preFixup = ''
           gappsWrapperArgs+=(
             --prefix PATH : ${pkgs.lib.makeBinPath languages}
             --set __NV_DISABLE_EXPLICIT_SYNC 1
+            --set __EGL_VENDOR_LIBRARY_DIRS /run/opengl-driver/share/glvnd/egl_vendor.d
+            --set GBM_BACKENDS_PATH /run/opengl-driver/lib/gbm
+            --suffix LD_LIBRARY_PATH : /run/opengl-driver/lib
           )
         '';
 
