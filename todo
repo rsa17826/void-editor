@@ -182,3 +182,7 @@ func apply_correction(wrong, right string, triggerKeyCode uint16, entry Correcti
 
 im getting each char pressed visibly removed and retyped, appearing like .1s per char, the terminal i see it almost instantly and same for in other programs
 make it so i can scroll past the end of the file while the final line is still visible
+when formatting the tab scrolls to the top if the formatter changes the active line
+in python i press f2 it doesn't get renamed, and i get typos-lsp:/home/nyix/projects/blinx-ap: Method not found
+also dbclicking the error sometimes gives The request is not allowed by the user agent or the platform in the current context, possibly because the user denied permission.
+remove the scrollbar from the open tabs bar
