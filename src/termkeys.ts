@@ -1,4 +1,5 @@
 import type { Terminal } from "@xterm/xterm"
+import { invoke } from "@tauri-apps/api/core"
 
 /**
  * Puts text on the clipboard synchronously, from a throwaway textarea (a textarea keeps its line breaks, and
@@ -34,9 +35,12 @@ export function terminalKey(term: Terminal, e: KeyboardEvent): boolean {
     e.preventDefault()
     return false
   }
-  // Ctrl+V / Ctrl+Shift+V paste. xterm would send the shell a literal ^V instead; not handling the key leaves it to the
-  // browser, whose paste event xterm turns into input (as bracketed paste when the program asked for it).
-  if (e.code === "KeyV") return false
+  // Ctrl+V / Ctrl+Shift+V paste. term.paste keeps bracketed paste; preventDefault stops the browser pasting a second time.
+  if (e.code === "KeyV") {
+    e.preventDefault()
+    void invoke<string>("clipboard_text").then((text) => term.paste(text))
+    return false
+  }
   if (e.code === "Backquote" || e.code === "Backslash") return false
   if (e.code === "KeyP") return false
   if (e.code === "KeyJ" && e.shiftKey) return false // maximize toggle; plain Ctrl+J still reaches the shell

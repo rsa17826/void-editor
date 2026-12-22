@@ -301,6 +301,16 @@ fn pty_open(
     Ok(())
 }
 
+/// The clipboard's plain text. A file copied in a file manager also offers a file list, and the webview's own Ctrl+V
+/// then gives the page no text at all, so the terminal asks GTK directly. Not async: GTK must be used on the main thread.
+#[tauri::command]
+fn clipboard_text() -> Result<String, String> {
+    gtk::Clipboard::get(&gtk::gdk::SELECTION_CLIPBOARD)
+        .wait_for_text()
+        .map(String::from)
+        .ok_or_else(|| "the clipboard holds no text".to_string())
+}
+
 #[tauri::command]
 fn pty_write(ptys: tauri::State<Ptys>, id: String, data: String) -> Result<(), String> {
     use std::io::Write;
@@ -360,7 +370,7 @@ fn main() {
             app.manage(HandoffSocket(socket_path.clone()));
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![read_text, write_text, run_formatter, list_files, launch_paths, reveal_in_file_manager, read_text_if_exists, read_data_url, file_mtimes, lsp_start, lsp_send, pty_open, pty_write, pty_resize, pty_kill])
+        .invoke_handler(tauri::generate_handler![read_text, write_text, run_formatter, list_files, launch_paths, reveal_in_file_manager, read_text_if_exists, read_data_url, file_mtimes, lsp_start, lsp_send, pty_open, pty_write, pty_resize, pty_kill, clipboard_text])
         .build(tauri::generate_context!())
         .expect("error while building void-editor")
         .run(move |_, event| {

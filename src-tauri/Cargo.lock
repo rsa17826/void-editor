@@ -3844,6 +3844,7 @@ name = "void-editor"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "gtk",
  "portable-pty",
  "serde",
  "tauri",
