@@ -1,4 +1,5 @@
 import { EditorSelection } from "@codemirror/state"
+import { invoke } from "@tauri-apps/api/core"
 import { EditorView } from "@codemirror/view"
 
 // Ctrl+C / Ctrl+X with nothing selected work on the whole line(s) under the cursors, like in VS Code.
@@ -41,25 +42,48 @@ export function copyLines(view: EditorView): boolean {
 }
 
 /** Pasting what copyLines / a line cut put on the clipboard inserts the lines above the cursor's line, wherever in it the cursor is. */
+function pasteAsLines(view: EditorView, text: string): boolean {
+  if (text !== lastLines || hasSelection(view) || view.state.readOnly) return false
+  const lines = text.slice(0, -1).split("\n")
+  // As many lines as cursors: each cursor gets its own line, otherwise every cursor gets all of them.
+  const perCursor = lines.length === view.state.selection.ranges.length
+  let next = 0
+  let lastLineStart = -1
+  view.dispatch(
+    view.state.changeByRange((range) => {
+      const line = view.state.doc.lineAt(range.from)
+      if (line.from === lastLineStart) return { range }
+      lastLineStart = line.from
+      const insert = perCursor ? lines[next++] + "\n" : text
+      return { changes: { from: line.from, insert }, range: EditorSelection.cursor(range.from + insert.length) }
+    }),
+    { userEvent: "input.paste", scrollIntoView: true },
+  )
+  return true
+}
+
+/** Inserts `text` at every cursor; with as many lines as cursors, each cursor gets its own line. */
+function pasteText(view: EditorView, text: string): void {
+  if (view.state.readOnly || pasteAsLines(view, text)) return
+  const all = view.state.toText(text)
+  const perCursor = all.lines === view.state.selection.ranges.length
+  let next = 1
+  view.dispatch(
+    view.state.changeByRange((range) => {
+      const insert = perCursor ? view.state.toText(all.line(next++).text) : all
+      return { changes: { from: range.from, to: range.to, insert }, range: EditorSelection.cursor(range.from + insert.length) }
+    }),
+    { userEvent: "input.paste", scrollIntoView: true },
+  )
+}
+
+/** Ctrl+V: reads the clipboard through GTK, because the webview gives no text for a file copied in a file manager. */
+export function pasteClipboard(view: EditorView): boolean {
+  void invoke<string>("clipboard_text").then((text) => pasteText(view, text))
+  return true
+}
+
+/** Pastes that don't come from Ctrl+V (the context menu) still need the whole-line behaviour. */
 export const pasteCopiedLines = EditorView.domEventHandlers({
-  paste: (event, view) => {
-    const text = event.clipboardData?.getData("text/plain")
-    if (lastLines === null || text !== lastLines || hasSelection(view) || view.state.readOnly) return false
-    const lines = text.slice(0, -1).split("\n")
-    // As many lines as cursors: each cursor gets its own line, otherwise every cursor gets all of them.
-    const perCursor = lines.length === view.state.selection.ranges.length
-    let next = 0
-    let lastLineStart = -1
-    view.dispatch(
-      view.state.changeByRange((range) => {
-        const line = view.state.doc.lineAt(range.from)
-        if (line.from === lastLineStart) return { range }
-        lastLineStart = line.from
-        const insert = perCursor ? lines[next++] + "\n" : text
-        return { changes: { from: line.from, insert }, range: EditorSelection.cursor(range.from + insert.length) }
-      }),
-      { userEvent: "input.paste", scrollIntoView: true },
-    )
-    return true
-  },
+  paste: (event, view) => pasteAsLines(view, event.clipboardData!.getData("text/plain")),
 })

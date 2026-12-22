@@ -54,7 +54,8 @@
         export XDG_DATA_DIRS="${pkgs.gsettings-desktop-schemas}/share/gsettings-schemas/${pkgs.gsettings-desktop-schemas.name}:${pkgs.gtk3}/share/gsettings-schemas/${pkgs.gtk3.name}:$XDG_DATA_DIRS"
         export GIO_MODULE_DIR="${pkgs.glib-networking}/lib/gio/modules/"
         # Blank window workaround for NVIDIA + Wayland
-        export WEBKIT_DISABLE_DMABUF_RENDERER=1
+        export __NV_DISABLE_EXPLICIT_SYNC=1
+        export WEBKIT_DISABLE_COMPOSITING_MODE=1
       '';
 
       void-editor = pkgs.rustPlatform.buildRustPackage (finalAttrs: {
@@ -101,7 +102,7 @@
         preFixup = ''
           gappsWrapperArgs+=(
             --prefix PATH : ${pkgs.lib.makeBinPath languages}
-            --set WEBKIT_DISABLE_DMABUF_RENDERER 1
+            --set __NV_DISABLE_EXPLICIT_SYNC 1
           )
         '';
 

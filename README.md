@@ -4,7 +4,7 @@
 Arch: `sudo pacman -S webkit2gtk-4.1 base-devel rust nodejs npm`
 Then:
     npm install
-    WEBKIT_DISABLE_DMABUF_RENDERER=1 npm run tauri dev   # env var avoids blank window on NVIDIA/Wayland
+    __NV_DISABLE_EXPLICIT_SYNC=1 npm run tauri dev   # env var avoids blank window on NVIDIA/Wayland
     npm run tauri build                                  # release binary
 Tests: `npm test` (pybrace logic), `npm run build` (typecheck + bundle).
 

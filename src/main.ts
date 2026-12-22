@@ -79,7 +79,7 @@ import { rust } from "@codemirror/lang-rust"
 import { acceptCompletion, autocompletion, closeBrackets, closeBracketsKeymap, type Completion, type CompletionContext } from "@codemirror/autocomplete"
 import { hoverTooltip } from "@codemirror/view"
 import { pairSelectOnDoubleClick } from "./pairselect.ts"
-import { copyCursorLines, copyLines, hasSelection, pasteCopiedLines } from "./linecopy.ts"
+import { copyCursorLines, copyLines, hasSelection, pasteClipboard, pasteCopiedLines } from "./linecopy.ts"
 import { applyBackground } from "./background.ts"
 import { lspDecoField, lspOffset, setDiags, setSemantic, type LspDiag } from "./lspdecos.ts"
 import { configureTerminals, focusTerminal, killTerminal, newTerminal, sendToFocusedTerminal, terminalHasFocus, terminalVisible, toggleTerminal, toggleTerminalMaximized } from "./terminal.ts"
@@ -143,6 +143,17 @@ function refreshOwoUi(): void {
   if (!paletteEl.hidden && promptResolve === null) renderPicker()
 }
 window.addEventListener("error", (e) => showErrorToUser(e.message))
+
+// Ctrl+V in the find box, the palette and other text fields (the editor and the terminals have their own).
+window.addEventListener("keydown", (e) => {
+  const field = e.target
+  if (!(field instanceof HTMLInputElement) || !e.ctrlKey || e.altKey || e.code !== "KeyV") return
+  e.preventDefault()
+  void invoke<string>("clipboard_text").then((text) => {
+    field.setRangeText(text.replace(/[\r\n]+/g, " "), field.selectionStart!, field.selectionEnd!, "end")
+    field.dispatchEvent(new Event("input", { bubbles: true }))
+  })
+})
 window.addEventListener("unhandledrejection", (e) =>
   showErrorToUser(String(e.reason?.message ?? e.reason)),
 )
@@ -1019,6 +1030,8 @@ const vscodeKeys: KeyBinding[] = [
   { key: "Mod-d", run: deleteLines },
   { key: "Mod-x", run: cutOrDeleteLines },
   { key: "Mod-c", run: copyLines },
+  { key: "Mod-v", run: pasteClipboard },
+  { key: "Mod-Shift-v", run: pasteClipboard },
   { key: "Mod-e", run: selectNextOccurrence, preventDefault: true },
   { key: "Mod-Shift-l", run: selectAllOccurrences, preventDefault: true },
   { key: "Shift-Alt-i", run: cursorsAtLineEnds, preventDefault: true },
