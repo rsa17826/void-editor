@@ -55,7 +55,6 @@
         export GIO_MODULE_DIR="${pkgs.glib-networking}/lib/gio/modules/"
         # Blank window workaround for NVIDIA + Wayland
         export __NV_DISABLE_EXPLICIT_SYNC=1
-        export WEBKIT_DISABLE_COMPOSITING_MODE=1
       '';
 
       void-editor = pkgs.rustPlatform.buildRustPackage (finalAttrs: {
