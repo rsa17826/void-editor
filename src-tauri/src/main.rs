@@ -341,7 +341,24 @@ fn pty_kill(ptys: tauri::State<Ptys>, id: String) -> Result<(), String> {
     Ok(())
 }
 
+/// NVIDIA on NixOS: without these WebKit loads no GPU driver and draws every frame on the CPU. Set here, before GTK
+/// starts, so that the web process inherits them however the editor was launched. Other systems have no
+/// /run/opengl-driver and find their driver by themselves.
+fn use_nixos_gpu_driver() {
+    let driver = std::path::Path::new("/run/opengl-driver");
+    if !driver.exists() {
+        return;
+    }
+    std::env::set_var("__NV_DISABLE_EXPLICIT_SYNC", "1");
+    std::env::set_var("__EGL_VENDOR_LIBRARY_DIRS", driver.join("share/glvnd/egl_vendor.d"));
+    std::env::set_var("GBM_BACKENDS_PATH", driver.join("lib/gbm"));
+    let mut libs = std::env::var_os("LD_LIBRARY_PATH").map(|v| std::env::split_paths(&v).collect::<Vec<_>>()).unwrap_or_default();
+    libs.push(driver.join("lib"));
+    std::env::set_var("LD_LIBRARY_PATH", std::env::join_paths(libs).expect("a path from LD_LIBRARY_PATH holds no ':'"));
+}
+
 fn main() {
+    use_nixos_gpu_driver();
     let args: Vec<String> = std::env::args().skip(1).collect();
     match handoff::forward_files(std::env::var_os(handoff::ENV).as_deref(), &args) {
         Ok(true) => return,
