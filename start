@@ -1,7 +1,7 @@
 #!/usr/bin/env sh
 set -eu
 if test -n "$(git status --porcelain)"; then
-  npm run build || exit 1
+  # npm run build || exit 1
   cargo tauri build --no-bundle || exit 1
   push || exit 1
 fi

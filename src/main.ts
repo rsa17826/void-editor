@@ -12,6 +12,7 @@ import {
   keymap,
   lineNumbers,
   rectangularSelection,
+  gutters,
   type KeyBinding,
 } from "@codemirror/view"
 import {

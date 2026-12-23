@@ -134,3 +134,5 @@ body.overtype .cm-editor .cm-cursor {
 .diag-error { color: #ff4d9f; }
 .diag-warning { color: #e5c07b; }
 .diag-info { color: #61afef; }
+.cm-gutters { will-change: transform; }
+.cm-editor .cm-content { flex-basis: 0; min-width: 0; }

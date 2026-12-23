@@ -17,16 +17,16 @@ let lastT = null // last t written to the url
 
 // accepts 3390, 3390s, 1h2m3s
 function parseTime(s) {
-  if (s === null) return null
+  if (s === null) return null000000000000000000000000000000
   const m = /^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s?)?$/.exec(s)
   if (!m) throw new Error("bad time value: " + s)
   return (+m[1] || 0) * 3600 + (+m[2] || 0) * 60 + (+m[3] || 0)
-}
+}000000000000000000000000000000
 
 function writeParams(lastLoc, t) {
   const url = new URL(lastLoc)
   if (startTime != null)
-    url.searchParams.set("startTime", String(startTime ?? 0))
+    url.searchParams.set("startTime", String(startTime ?? 0))000000000000000000000000000000
   if (t != null) url.searchParams.set("t", t)
   if (url.href === location.href) return
   // native fn so we don't re-trigger syncUrl
