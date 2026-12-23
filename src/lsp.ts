@@ -58,6 +58,7 @@ class Server {
   canPrepareRename = false
   /** What the server wants in didChange: 1 the whole text, 2 only what changed. (Whole text when it does not say.) */
   syncKind = 1
+  canRename = false
   /** uri -> latest diagnostics and the document version they were computed for */
   diagnostics = new Map<string, { version: number | undefined; items: LspDiagnostic[] }>()
 
@@ -121,6 +122,7 @@ class Server {
       },
     }, true)
     this.legend = init.capabilities.semanticTokensProvider?.legend ?? null
+    this.canRename = Boolean(init.capabilities.renameProvider)
     this.canPrepareRename = init.capabilities.renameProvider?.prepareProvider === true
     const sync = init.capabilities.textDocumentSync
     this.syncKind = typeof sync === "number" ? sync : (sync?.change ?? 1)
@@ -417,15 +419,38 @@ export class LspManager {
   }
 
   /**
-   * Asks the first server of the file whether the token at `pos` can be renamed, before anything is asked of the user.
+   * The server that renames in this file: the first one (in settings order) that is up and says it can. Others, such as
+   * a spell checker on "*", may well be listed before it. When none is up yet, the first to come up with rename.
+   */
+  private async renameServer(path: string, root: string): Promise<Server> {
+    const all = this.serversFor(path, root)
+    const up = all.find((s) => s.up && s.canRename)
+    if (up) return up
+    try {
+      return await Promise.any(
+        all.map(async (s) => {
+          await s.ready
+          if (!s.canRename) throw new Error(`${s.id} cannot rename`)
+          return s
+        }),
+      )
+    } catch (e) {
+      const reasons = (e as AggregateError).errors.map((x) => (x instanceof Error ? x.message : String(x)))
+      throw new Error(`no language server can rename in ${path}: ${reasons.join("; ")}`)
+    }
+  }
+
+  async rename(path: string, root: string, params: unknown): Promise<any> {
+    return (await this.renameServer(path, root)).request("textDocument/rename", params)
+  }
+
+  /**
+   * Asks the renaming server of the file whether the token at `pos` can be renamed, before anything is asked of the user.
    * Null: it cannot. Undefined: that server cannot tell in advance. Otherwise the range that would be renamed
    * (and the server's suggested name, if it has one).
    */
   async prepareRename(path: string, root: string, pos: LspPosition): Promise<{ range: LspRange; placeholder?: string } | null | undefined> {
-    const servers = this.serversFor(path, root)
-    if (servers.length === 0) throw new Error(`no language server configured for ${path}`)
-    const s = servers[0]
-    await s.ready
+    const s = await this.renameServer(path, root)
     if (!s.canPrepareRename) return undefined
     const res = await s.request("textDocument/prepareRename", { textDocument: { uri: pathToUri(path) }, position: pos })
     if (res === null) return null

@@ -15,7 +15,7 @@ export function copyToClipboard(text: string): void {
   const ok = document.execCommand("copy")
   box.remove()
   previous?.focus()
-  if (!ok) throw new Error("the browser refused to copy the terminal selection")
+  if (!ok) throw new Error("the browser refused to copy to the clipboard")
 }
 
 /**

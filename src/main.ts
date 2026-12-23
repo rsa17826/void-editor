@@ -11,7 +11,7 @@ import {
   highlightActiveLineGutter,
   keymap,
   lineNumbers,
-  rectangularSelection,
+  rectangularSelection, scrollPastEnd,
   gutters,
   type KeyBinding,
 } from "@codemirror/view"
@@ -87,6 +87,8 @@ import { configureTerminals, focusTerminal, killTerminal, newTerminal, sendToFoc
 import { contentChanges } from "./lspsync.ts"
 import { LspManager, pathToUri, uriToPath, type LspDiagnostic, type LspLocation } from "./lsp.ts"
 import { voidTheme } from "./theme.ts"
+import { textChanges } from "./textdiff.ts"
+import { copyToClipboard } from "./termkeys.ts"
 import { formatPython, pybraceExtension, pybraceField } from "./pybrace.ts"
 import {
   indentJumpDown,
@@ -134,7 +136,7 @@ function renderError(): void {
 // selected: clicks outside the panes are kept from taking the focus away.
 errorEl.addEventListener("dblclick", () => {
   if (shownError === "") return
-  void navigator.clipboard.writeText(shownError)
+  copyToClipboard(shownError)
 })
 
 /** Redraws the UI text that is owoified (after owoify was switched on or off). */
@@ -970,7 +972,7 @@ async function renameSymbol(): Promise<void> {
   const current = prepared === undefined ? view.state.sliceDoc(word.from, word.to) : (prepared.placeholder ?? view.state.sliceDoc(docPos(view, prepared.range.start), docPos(view, prepared.range.end)))
   const name = await promptText("New name", current)
   if (name === null || name === "" || name === current) return
-  const res = await lsp.call("textDocument/rename", path, lspRoot(path), {
+  const res = await lsp.rename(path, lspRoot(path), {
     textDocument: { uri: pathToUri(path) },
     position: lspPosition(view),
     newName: name,
@@ -1143,6 +1145,7 @@ function makeState(doc: string, path: string | null): EditorState {
     extensions: [
       Prec.highest(keymap.of(vscodeKeys)),
       lineNumbers(),
+      scrollPastEnd(),
       highlightActiveLine(),
       highlightActiveLineGutter(),
       history(),
@@ -1400,6 +1403,7 @@ function renderTabs(g: Group): void {
       return tab
     }),
   )
+  g.tabsEl.querySelector(".active")!.scrollIntoView({ block: "nearest", inline: "nearest" })
 }
 
 function setFocused(g: Group): void {
@@ -1469,6 +1473,11 @@ function createGroup(index: number, buf: Buffer): Group {
     if (e.relatedTarget instanceof Node && view.dom.contains(e.relatedTarget)) return
     void autosaveBuffer(g, g.active)
   })
+  // The tab bar has no scrollbar: the wheel moves it sideways.
+  tabsEl.addEventListener("wheel", (e) => {
+    e.preventDefault()
+    tabsEl.scrollLeft += (e.deltaX + e.deltaY) * (e.deltaMode === 1 ? view.defaultLineHeight : 1)
+  }, { passive: false })
   tabsEl.addEventListener("mousedown", (e) => {
     if (e.target !== tabsEl) return
     setFocused(g)
@@ -1728,27 +1737,16 @@ function cycle(dir: 1 | -1): void {
   activate(g, g.buffers[(i + dir + g.buffers.length) % g.buffers.length])
 }
 
-/** Replace `before` with `after` in the view, touching only the part that changed so cursors stay put. */
-function diffChange(before: string, after: string): { from: number; to: number; insert: string } {
-  let start = 0
-  while (start < before.length && start < after.length && before[start] === after[start]) start++
-  let endB = before.length
-  let endA = after.length
-  while (endB > start && endA > start && before[endB - 1] === after[endA - 1]) {
-    endB--
-    endA--
-  }
-  return { from: start, to: endB, insert: after.slice(start, endA) }
-}
-
+/** Replace `before` with `after` in the view, touching only what changed so the cursors and the scroll position stay put. */
 function replaceChanged(view: EditorView, before: string, after: string): void {
-  view.dispatch({ changes: diffChange(before, after), userEvent: "input.format" })
+  const changes = view.state.changes(textChanges(before, after))
+  view.dispatch({ changes, effects: view.scrollSnapshot().map(changes), userEvent: "input.format" })
 }
 
 /** replaceChanged for a buffer of group `g`: through the view while it is shown, in its stored state otherwise. */
 function replaceInBuffer(g: Group, buf: Buffer, before: string, after: string): void {
   if (g.active === buf) return replaceChanged(g.view, before, after)
-  buf.state = buf.state.update({ changes: diffChange(before, after), userEvent: "input.format" }).state
+  buf.state = buf.state.update({ changes: textChanges(before, after), userEvent: "input.format" }).state
 }
 
 // ---- Autosave: when the window loses focus, and when a tab is switched away from -------------
@@ -1867,7 +1865,7 @@ async function reloadFromDisk(path: string): Promise<void> {
   if (shown) replaceChanged(shown.view, current, diskDoc.toString()) // other views of the file follow through onUpdate
   else {
     for (const b of bufs) {
-      const tr = b.state.update({ changes: diffChange(current, diskDoc.toString()) })
+      const tr = b.state.update({ changes: textChanges(current, diskDoc.toString()) })
       b.state = tr.state
       if (b.scroll !== null) b.scroll = b.scroll.map(tr.changes) ?? null
     }

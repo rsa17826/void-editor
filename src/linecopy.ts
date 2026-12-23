@@ -1,5 +1,6 @@
 import { EditorSelection } from "@codemirror/state"
 import { invoke } from "@tauri-apps/api/core"
+import { copyToClipboard } from "./termkeys.ts"
 import { EditorView } from "@codemirror/view"
 
 // Ctrl+C / Ctrl+X with nothing selected work on the whole line(s) under the cursors, like in VS Code.
@@ -28,10 +29,8 @@ export const hasSelection = (view: EditorView) => view.state.selection.ranges.so
 /** Put the cursor lines on the clipboard. The newline also keeps a blank line from becoming an empty clipboard. */
 export function copyCursorLines(view: EditorView): void {
   const text = cursorLinesText(view)
-  // Only remembered once it is really on the clipboard; a failed write surfaces as an unhandled rejection, which is shown to the user.
-  void navigator.clipboard.writeText(text).then(() => {
-    lastLines = text
-  })
+  copyToClipboard(text) // throws when refused, so it is only remembered once it is really on the clipboard
+  lastLines = text
 }
 
 /** Ctrl+C: nothing selected copies the cursor line(s); with a selection the browser's normal copy runs. */
