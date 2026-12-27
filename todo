@@ -1,3 +1,3 @@
-undefined is not an object (evaluating 't.matchAll') when opening if an image path in the settings is not valid
+undefined is not an object (evaluating 't.matchAll') when opening if an image path in the settings is not valid, make it show that the file is not found or not an image instead of this uninformative error message
 pressing ^c jumps editor scroll to top
 pressing ^x jumps editor scroll to cut line being at bottom of visible area
