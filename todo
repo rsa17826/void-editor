@@ -1,5 +1,5 @@
-make it so i can scroll past the end of the file while the final line is still visible
 when formatting the tab scrolls to the top if the formatter changes the active line
 in python i press f2 it doesn't get renamed, and i get typos-lsp:/home/nyix/projects/blinx-ap: Method not found
-also dbclicking the error sometimes gives The request is not allowed by the user agent or the platform in the current context, possibly because the user denied permission.
-remove the scrollbar from the open tabs bar
+undefined is not an object (evaluating 't.matchAll') when opening if an image path is not valid
+pressing ^c jumps editor scroll to top
+pressing ^x jumps editor scroll to cut line being at bottom of visible area
