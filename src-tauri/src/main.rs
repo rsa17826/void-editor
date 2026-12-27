@@ -79,7 +79,10 @@ fn read_text_if_exists(path: String) -> Result<Option<String>, String> {
 #[tauri::command]
 fn read_data_url(path: String) -> Result<String, String> {
     use base64::{engine::general_purpose::STANDARD, Engine};
-    let bytes = std::fs::read(&path).map_err(|e| format!("{path}: {e}"))?;
+    let bytes = std::fs::read(&path).map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => format!("{path}: file not found"),
+        _ => format!("{path}: {e}"),
+    })?;
     let ext = path.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
     let mime = match ext.as_str() {
         "png" => "image/png",
@@ -87,7 +90,7 @@ fn read_data_url(path: String) -> Result<String, String> {
         "gif" => "image/gif",
         "webp" => "image/webp",
         "svg" => "image/svg+xml",
-        _ => return Err(format!("{path}: unsupported image type")),
+        _ => return Err(format!("{path}: not a supported image (png, jpg, gif, webp, svg)")),
     };
     Ok(format!("data:{mime};base64,{}", STANDARD.encode(bytes)))
 }

@@ -112,6 +112,9 @@ let shownError = ""
 let shownAt = ""
 const pad2 = (n: number) => String(n).padStart(2, "0")
 
+/** The text of something thrown: Tauri commands reject with a plain string, not an Error. */
+const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e))
+
 /** Shows `msg` with the time it happened; an empty message clears the status bar. */
 function showErrorToUser(msg: string): void {
   shownError = msg
@@ -881,7 +884,7 @@ lsp.onApplyEdit = async (edit) => {
   try {
     await applyWorkspaceEdit(edit)
   } catch (e) {
-    showErrorToUser((e as Error).message)
+    showErrorToUser(errorText(e))
     throw e
   }
 }
@@ -1228,7 +1231,7 @@ function makeState(doc: string, path: string | null): EditorState {
           setFocused(groupOfView(v))
           v.dispatch({ selection: { anchor: pos } })
           // Ask about the start of the identifier: positions at a token's far edge or inside a widget are unreliable.
-          lspLookup("textDocument/definition", v.state.wordAt(pos)?.from ?? pos).catch((err: Error) => showErrorToUser(err.message))
+          lspLookup("textDocument/definition", v.state.wordAt(pos)?.from ?? pos).catch((err) => showErrorToUser(errorText(err)))
           return true
         },
         focus: (_e, v) => {
@@ -1605,7 +1608,7 @@ async function openFolder(): Promise<void> {
   workspace = dir
   await listWorkspaceFiles(dir)
   const dirSettings = await loadSettings(dir)
-  await applyBackground(dirSettings)
+  await applyBackground(dirSettings, showErrorToUser)
   lsp.configure(dirSettings.lsp)
   setFocused(focused)
   await loadTextReplace()
@@ -1629,7 +1632,7 @@ async function saveFile(forceAs = false, target?: { g: Group; buf: Buffer }): Pr
   try {
     autoRegexOnSave = (await loadSettings(workspace))["autoregex.onSave"]
   } catch (e) {
-    showErrorToUser(`${(e as Error).message} (saved without auto-regex)`)
+    showErrorToUser(`${errorText(e)} (saved without auto-regex)`)
   }
   if (autoRegexOnSave) {
     const res = await runAutoRegex(contents, path, workspace, false)
@@ -1820,7 +1823,7 @@ async function openSettingsFile(): Promise<void> {
 
 async function applySettings(): Promise<void> {
   const settings = await loadSettings(workspace)
-  await applyBackground(settings)
+  await applyBackground(settings, showErrorToUser)
   lsp.configure(settings.lsp)
   indentTable = settings.indent
   reconfigureIndent()
@@ -2265,7 +2268,7 @@ async function startup(): Promise<void> {
     if (workspace !== null) await listWorkspaceFiles(workspace)
   } catch (e) {
     // A broken settings file must not stop the editor from opening what you asked for (you may be here to fix it).
-    showErrorToUser((e as Error).message)
+    showErrorToUser(errorText(e))
   }
   await loadTextReplace()
   for (const p of paths.filter((p) => !p.is_dir)) await openPath(p.path)

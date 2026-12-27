@@ -14,7 +14,8 @@ export function copyToClipboard(text: string): void {
   box.select()
   const ok = document.execCommand("copy")
   box.remove()
-  previous?.focus()
+  // preventScroll: focusing the editor's (very tall) content otherwise jumps the scroller to the top of the file
+  previous?.focus({ preventScroll: true })
   if (!ok) throw new Error("the browser refused to copy to the clipboard")
 }
 
