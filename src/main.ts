@@ -1,4 +1,5 @@
 import "./style.css"
+import { inputLog } from "./inputlog.ts"
 import { Annotation, ChangeSet, Compartment, EditorSelection, EditorState, Prec, StateEffect, Text, Transaction } from "@codemirror/state"
 import {
   Decoration,
@@ -1242,6 +1243,7 @@ function makeState(doc: string, path: string | null): EditorState {
         auxclick: (e) => e.button === 1,
       }),
       EditorView.updateListener.of(onUpdate),
+      inputLog,
     ],
   })
 }
@@ -1626,7 +1628,8 @@ async function saveFile(forceAs = false, target?: { g: Group; buf: Buffer }): Pr
     path = chosen
   }
   // Taken before the first await: an autosave on a tab switch runs while the tab is still the one shown.
-  let contents = (g.active === buf ? g.view.state : buf.state).doc.toString()
+  const taken = (g.active === buf ? g.view.state : buf.state).doc
+  let contents = taken.toString()
   // A broken settings file must never stop you saving (it may be the very file you are fixing).
   let autoRegexOnSave = false
   try {
@@ -1638,6 +1641,8 @@ async function saveFile(forceAs = false, target?: { g: Group; buf: Buffer }): Pr
     const res = await runAutoRegex(contents, path, workspace, false)
     reportRuleErrors(res.errors)
     if (res.text !== contents) {
+      // the positions in res.text belong to `taken`; applying them to newer text scrambles it
+      if ((g.active === buf ? g.view.state : buf.state).doc !== taken) throw new Error("auto-regex: the text changed while it ran, so nothing was saved")
       replaceInBuffer(g, buf, contents, res.text)
       contents = res.text
     }
@@ -1776,14 +1781,18 @@ function reportRuleErrors(errors: string[]): void {
 async function formatDocument(): Promise<void> {
   const g = focused
   const path = g.active.path ?? "untitled.py"
-  const before = g.view.state.doc.toString()
+  const buf = g.active
+  const taken = g.view.state.doc
+  const before = taken.toString()
   const settings = await loadSettings(workspace)
   const after = await runFormatters(before, path, settings, async (t) => {
     const res = await runAutoRegex(t, g.active.path, workspace, false)
     reportRuleErrors(res.errors)
     return res.text
   })
-  if (after !== before) replaceChanged(g.view, before, after)
+  if (after === before) return
+  if ((g.active === buf ? g.view.state : buf.state).doc !== taken) throw new Error("format: the text changed while the formatter ran, so it was not applied")
+  replaceInBuffer(g, buf, before, after)
 }
 
 // ---- textreplace.json and owoify ---------------------------------------------------
