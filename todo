@@ -1,3 +1,1 @@
-undefined is not an object (evaluating 't.matchAll') when opening if an image path in the settings is not valid, make it show that the file is not found or not an image instead of this uninformative error message
-pressing ^c while not selecting anything jumps editor scroll to top
-pressing ^x while not selecting anything jumps editor scroll to cut line being at bottom of visible area
+
