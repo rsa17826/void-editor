@@ -75,6 +75,22 @@ body {
 .hover-info pre { margin: 2px 0; font-family: inherit; white-space: pre-wrap; color: #50c8ff; }
 .hover-info .hover-text { white-space: pre-wrap; color: #bdb0e0; margin: 2px 0; }
 
+#search-panel { height: 35%; min-height: 110px; display: flex; flex-direction: column; border-top: 1px solid var(--border); background: var(--bg-alt); }
+#search-panel[hidden] { display: none; }
+.search-row { display: flex; gap: 2px; padding: 1px 2px; }
+.search-row input { flex: 1; min-width: 0; padding: 1px 4px; background: var(--bg); color: var(--fg); border: 1px solid var(--border); outline: 0; font: inherit; }
+.search-row input:focus { border-color: var(--accent); }
+.search-row button { padding: 0 6px; background: var(--bg); color: var(--fg); border: 1px solid var(--border); font: inherit; cursor: pointer; }
+.search-row button.on { background: #3d2868; border-color: var(--accent); }
+#search-status { padding: 0 4px; font-size: 12px; color: #9070c8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#search-results { flex: 1; min-height: 0; margin: 0; padding: 0; list-style: none; overflow: auto; }
+#search-results li { display: flex; align-items: center; gap: 6px; padding: 0 4px; cursor: pointer; white-space: pre; }
+#search-results li:hover { background: #7860a822; }
+#search-results li.active { background: #3d2868; }
+.search-where { color: #9070c8; }
+.search-line mark { background: #cc55ff55; color: inherit; }
+/* ^+j: the terminal has the whole window. */
+body.term-max #search-panel { display: none; }
 #terminal-panel { height: 35%; min-height: 80px; display: flex; border-top: 1px solid var(--border); background: var(--bg); }
 #terminal-panel[hidden] { display: none; }
 /* ^+j: the terminal panes take the whole window height; the editors are hidden meanwhile. */
@@ -105,7 +121,8 @@ body.has-bg::before {
 }
 body.has-bg #editors, body.has-bg .group, body.has-bg .tabs, body.has-bg .tab, body.has-bg #terminal-panel,
 body.has-bg #statusbar, body.has-bg .cm-editor, body.has-bg .cm-scroller, body.has-bg .cm-gutters,
-body.has-bg .cm-activeLine, body.has-bg .cm-activeLineGutter { background-color: transparent !important; }
+body.has-bg .cm-activeLine, body.has-bg .cm-activeLineGutter,
+body.has-bg #search-panel, body.has-bg .search-row input, body.has-bg .search-row button:not(.on) { background-color: transparent !important; }
 body.has-bg .xterm-viewport { background-color: transparent !important; }
 /* The find and replace box: transparent like the rest, its fields and buttons keep only their outline. */
 body.has-bg .cm-panels, body.has-bg .cm-panel, body.has-bg .cm-panels input, body.has-bg .cm-panels button,

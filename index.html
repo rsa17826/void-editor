@@ -10,6 +10,24 @@
   <body>
     <div id="sticker"></div>
     <div id="editors"></div>
+    <div id="search-panel" hidden>
+      <div class="search-row">
+        <input id="search-find" placeholder="Find in all files" spellcheck="false" />
+        <button id="search-case" title="Match case (Alt+C)">Aa</button>
+        <button id="search-word" title="Whole word (Alt+W)">W</button>
+        <button id="search-regex" title="Regular expression (Alt+R)">.*</button>
+        <button id="search-prev" title="Previous match (Shift+Enter, Shift+F4)">↑</button>
+        <button id="search-next" title="Next match (Enter, F4)">↓</button>
+        <button id="search-close" title="Close (Escape)">×</button>
+      </div>
+      <div class="search-row">
+        <input id="search-replace" placeholder="Replace" spellcheck="false" />
+        <button id="search-replace-one" title="Replace the selected match (Enter in the replace field)">Replace</button>
+        <button id="search-replace-all" title="Replace all (Ctrl+Alt+Enter)">Replace All</button>
+      </div>
+      <div id="search-status"></div>
+      <ul id="search-results"></ul>
+    </div>
     <div id="terminal-panel" hidden></div>
     <div id="statusbar">
       <span id="error"></span>

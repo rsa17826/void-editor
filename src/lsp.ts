@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core"
 import { listen } from "@tauri-apps/api/event"
 import type { LspDef } from "./settings.ts"
 import { selectorsMatch, shebangInterpreter } from "./filekind.ts"
+import type { Mode } from "./modes.ts"
 import type { LspContentChange } from "./lspsync.ts"
 
 export interface LspPosition {
@@ -183,6 +184,8 @@ export class LspManager {
   private defs: Record<string, LspDef> = {}
   /** path -> the interpreter named by the file's "#!" line (only files that have one). */
   private interpreters = new Map<string, string>()
+  /** path -> the language chosen for it, which then decides its servers instead of its name and "#!" line. */
+  private modes = new Map<string, Mode>()
   onDiagnostics: (path: string) => void = () => {}
   /** A server could not be started or initialised (a missing program, say); the other servers keep working. */
   onStartFailed: (id: string, error: unknown) => void = (id, e) => {
@@ -211,8 +214,50 @@ export class LspManager {
    * file) or by the interpreter on its "#!" line (see setFirstLine).
    */
   private defsFor(path: string): [string, LspDef][] {
+    const mode = this.modes.get(path)
+    if (mode !== undefined) return Object.entries(this.defs).filter(([, def]) => LspManager.defHandles(def, mode))
     const interpreter = this.interpreters.get(path) ?? null
     return Object.entries(this.defs).filter(([, def]) => selectorsMatch(def, path, interpreter))
+  }
+
+  private static defHandles(def: LspDef, mode: Mode): boolean {
+    return selectorsMatch(def, `x.${mode.ext}`, null) || mode.interpreters.some((i) => (def["#!"] ?? []).includes(i))
+  }
+
+  /** Names of the configured servers that would handle a file of this language. */
+  serversForMode(mode: Mode): string[] {
+    return Object.entries(this.defs).filter(([, def]) => LspManager.defHandles(def, mode)).map(([name]) => name)
+  }
+
+  /** Every extension a configured server handles. */
+  extensions(): string[] {
+    return Object.values(this.defs).flatMap((def) => def.extensions ?? [])
+  }
+
+  /**
+   * Chooses the language of `path` (null: back to its name and "#!" line). Servers of an already open file are told as in
+   * setFirstLine. Returns the ids of the servers that no longer handle it.
+   */
+  setMode(path: string, root: string, mode: Mode | null, text: () => string): string[] {
+    return this.reselect(path, root, text, () => {
+      if (mode === null) this.modes.delete(path)
+      else this.modes.set(path, mode)
+    }).removed
+  }
+
+  /** Tells the servers of `path` it is closed and forgets it. Returns their ids. */
+  close(path: string, root: string): string[] {
+    if (!this.isOpen(path)) return []
+    const uri = pathToUri(path)
+    const servers = this.serversFor(path, root)
+    for (const s of servers) this.closeIn(s, uri)
+    this.versions.delete(uri)
+    return servers.map((s) => s.id)
+  }
+
+  private closeIn(s: Server, uri: string): void {
+    s.diagnostics.delete(uri)
+    this.afterReady(s, () => s.notify("textDocument/didClose", { textDocument: { uri } }))
   }
 
   /**
@@ -224,16 +269,25 @@ export class LspManager {
   setFirstLine(path: string, root: string, firstLine: string, text: () => string): boolean {
     const interpreter = shebangInterpreter(firstLine)
     if ((this.interpreters.get(path) ?? null) === interpreter) return false
+    return this.reselect(path, root, text, () => {
+      if (interpreter === null) this.interpreters.delete(path)
+      else this.interpreters.set(path, interpreter)
+    }).changed
+  }
+
+  /** Applies `change` to what selects the servers of `path`, and opens / closes the file in the ones that differ. */
+  private reselect(path: string, root: string, text: () => string, change: () => void): { changed: boolean; removed: string[] } {
     const before = this.defsFor(path).map(([name]) => name)
-    if (interpreter === null) this.interpreters.delete(path)
-    else this.interpreters.set(path, interpreter)
+    change()
     const after = this.defsFor(path).map(([name]) => name)
     const changed = before.join("\n") !== after.join("\n")
-    if (!changed || !this.isOpen(path)) return changed
+    const gone = before.filter((n) => !after.includes(n))
+    const removed = gone.map((name) => `${name}:${root}`)
+    if (!changed || !this.isOpen(path)) return { changed, removed }
     const uri = pathToUri(path)
-    for (const name of before.filter((n) => !after.includes(n))) {
-      const s = this.servers.get(`${name}:${root}`)
-      if (s) this.afterReady(s, () => s.notify("textDocument/didClose", { textDocument: { uri } }))
+    for (const id of removed) {
+      const s = this.servers.get(id)
+      if (s) this.closeIn(s, uri)
     }
     const added = after.filter((n) => !before.includes(n))
     if (added.length > 0) {
@@ -245,7 +299,7 @@ export class LspManager {
         )
       }
     }
-    return true
+    return { changed, removed }
   }
 
   private serversFor(path: string, root: string): Server[] {

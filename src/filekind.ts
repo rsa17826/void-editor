@@ -55,3 +55,9 @@ export function formatterKey(formatters: Record<string, unknown>, path: string, 
   if (interpreter !== null && Object.hasOwn(formatters, `#!${interpreter}`)) return `#!${interpreter}`
   return Object.hasOwn(formatters, "*") ? "*" : null
 }
+
+/** The folder that all of `files` (absolute paths) are directly in, or null when there is none or they differ. */
+export function sharedFolder(files: string[]): string | null {
+  const folders = new Set(files.map((f) => f.slice(0, f.lastIndexOf("/")) || "/"))
+  return folders.size === 1 ? [...folders][0] : null
+}

@@ -26,7 +26,7 @@ src-tauri/           Rust shell (read_text / write_text commands, dialog plugin)
 ^\ split right (same file, kept in sync), ^!left / ^!right move the active tab to the split on that side
 (creates a split if there is none, removes a split that becomes empty), !left / !right go back / forward through the
 cursor history (same as the browser back / forward keys and the mouse side buttons), +!o show the active file in the file manager, +!i puts a cursor at the end of each
-selected line (also in the palette as "Add Cursors to Line Ends"), ^+!f search the workspace and all open files, ^+j maximize / restore the terminal panes.
+selected line (also in the palette as "Add Cursors to Line Ends"), ^+!f find and replace in all files (below), ^k m choose the active file's language (below), ^+j maximize / restore the terminal panes.
 ^c / ^x without a selection copy / cut the whole line; pasting that puts it above the cursor's line.
 F8 / !f8 select the next / previous error, warning or info of the file (wraps around), and the palette has "Go to Next Error", "Go to Next Warning" and "Go to Next Info" for one kind only; the status bar shows how many of each the active file has, next to Ln/Col. ^/ toggles comments in JSON/JSONC (`//`) and in `#` comment files (shell, nix, toml, Makefile, ...); for a file type with no known comment syntax it says so instead of selecting everything. ^' cycles the string under the cursor through ' " ` (re-escaping what is inside). The palette has "Format Selection as Case" for lowercase, UPPERCASE, Title, Sentence, swap, camelCase, PascalCase, snake_case, CONSTANT_CASE, kebab-case, Train-Case, dot.case and path/case (on the selection, or the word under each cursor). ^+enter inserts a line above, ^g goes to a line, Insert toggles overtype (block cursor). Tab / +tab / ^] / ^[ indent by the `indent` setting. In the search panel ^!enter replaces all. Syntax highlighting also follows the `#!` line for files with no known extension.
 
@@ -41,6 +41,21 @@ that folder's icon (and for everything below it) in tabs and in the ^p list.
 `~/.config/dev.rsa17826.void-editor/settings.jsonc` and `<workspace>/.void/settings.jsonc` (JSONC: comments and trailing commas are fine; the workspace one wins; a `settings.json` is still read where there is no `.jsonc` next to it):
     { "files.exclude": { "**/*.pyc": true, "**/.git": false } }
 Same globs as VS Code (`**`, `*`, `?`, `{a,b}`). Read on every ^p. Alt + wheel scrolls 4x faster.
+
+## Find and replace in all files
+^+!f opens a box under the editors that stays open while you edit; it searches the workspace and all open files (unsaved
+edits included). Enter / +Enter or up / down in the box go through the matches, clicking one (or F4 / +F4 in the editor)
+goes there, Enter in the replace field replaces the selected match, ^!Enter replaces all (asks first). !c !w !r as in the
+find box. Replacing saves the file; an unopened file is rewritten directly (no format or auto-regex on save, no undo).
+File texts and matches are cached: only files that changed on disk or in the editor are read and searched again.
+
+## Language of a file
+^k m picks the language of the active file: highlighting, indent, formatters and language servers follow it. It is kept
+until the editor quits. New files are Python until you pick something else; picking one for an unsaved file also starts
+that language's servers.
+
+## Opening files
+A new window given only files that are all in one folder opens that folder too.
 
 ## Math on selections
 

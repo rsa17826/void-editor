@@ -98,8 +98,55 @@ fn read_data_url(path: String) -> Result<String, String> {
 /// Every file under `root` (relative paths); folders named in `skip` are not entered.
 #[tauri::command]
 fn list_files(root: String, skip: Vec<String>) -> Result<Vec<String>, String> {
+    walk_files(&root, &skip)
+}
+
+#[derive(serde::Serialize)]
+struct FileStamp {
+    path: String,
+    mtime: u64,
+    size: u64,
+}
+
+/// `list_files` with each file's modification time and size, to tell which ones changed. Async: off the main thread.
+#[tauri::command]
+async fn scan_files(root: String, skip: Vec<String>) -> Result<Vec<FileStamp>, String> {
+    let mut out = Vec::new();
+    for path in walk_files(&root, &skip)? {
+        let full = std::path::Path::new(&root).join(&path);
+        let meta = match std::fs::metadata(&full) {
+            Ok(m) => m,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue, // deleted since it was listed
+            Err(e) => return Err(format!("{}: {e}", full.display())),
+        };
+        let modified = meta.modified().map_err(|e| format!("{}: {e}", full.display()))?;
+        let since = modified.duration_since(std::time::UNIX_EPOCH).map_err(|e| format!("{}: {e}", full.display()))?;
+        out.push(FileStamp { path, mtime: since.as_millis() as u64, size: meta.len() });
+    }
+    Ok(out)
+}
+
+#[derive(serde::Serialize)]
+struct ReadResult {
+    text: Option<String>,
+    error: Option<String>,
+}
+
+/// Several files at once; one that cannot be read as text reports why and does not fail the others.
+#[tauri::command]
+async fn read_texts(paths: Vec<String>) -> Vec<ReadResult> {
+    paths
+        .into_iter()
+        .map(|p| match read_text(p) {
+            Ok(text) => ReadResult { text: Some(text), error: None },
+            Err(error) => ReadResult { text: None, error: Some(error) },
+        })
+        .collect()
+}
+
+fn walk_files(root: &str, skip: &[String]) -> Result<Vec<String>, String> {
     const MAX: usize = 50_000;
-    let root_path = std::path::PathBuf::from(&root);
+    let root_path = std::path::PathBuf::from(root);
     let mut out = Vec::new();
     let mut stack = vec![root_path.clone()];
     while let Some(dir) = stack.pop() {
@@ -390,7 +437,7 @@ fn main() {
             app.manage(HandoffSocket(socket_path.clone()));
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![read_text, write_text, run_formatter, list_files, launch_paths, reveal_in_file_manager, read_text_if_exists, read_data_url, file_mtimes, lsp_start, lsp_send, pty_open, pty_write, pty_resize, pty_kill, clipboard_text])
+        .invoke_handler(tauri::generate_handler![read_text, write_text, run_formatter, list_files, scan_files, read_texts, launch_paths, reveal_in_file_manager, read_text_if_exists, read_data_url, file_mtimes, lsp_start, lsp_send, pty_open, pty_write, pty_resize, pty_kill, clipboard_text])
         .build(tauri::generate_context!())
         .expect("error while building void-editor")
         .run(move |_, event| {
